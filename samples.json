@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "hiyuki-silent-storm-1920x1080",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0fb93918.mp4",
+      "sha256": "fa7183553a03e31f74fe404b41b7bfcc186243b888a03bb17b6f08a651eba811",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "duongpmtri-cell",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0fb93918.jpg"
+    },
+    {
       "name": "jinhsi-dragon-form-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/528950e9.mp4",
       "sha256": "f0c9dc5e56c3b886f3313c8a0a95e9eee360043ed5381cafba6dba603ddb8548",
