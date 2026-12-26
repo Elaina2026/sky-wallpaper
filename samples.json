@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "spiderman-across-the-spiderverse-moewalls-com",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a996db54.mp4",
+      "sha256": "8a6d20efe26d961543ee32d9792e146c9ad47467538519c116c94f0790af82da",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "TomDaBoiii",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a996db54.jpg"
+    },
+    {
       "name": "mh8",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a54eb9dc.mp4",
       "sha256": "e2f84cb7b4b46a020c4e40343290adc50b3de8f34ec81730ce4e772dcd02a999",
