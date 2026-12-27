@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Cosmic Princess",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/25db6e68.mp4",
+      "sha256": "eb625534a3f9bda40e0719caedd140e9c94bab0372809f0769d22e8bcd9374f4",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "thuctrinh358-dot",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/25db6e68.jpg"
+    },
+    {
       "name": "Li Xin Pride and Justice 4K Live Wallpaper",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/97a4ba7a.mp4",
       "sha256": "a2afa6c99c1205b1be3ba6c894756e0a42d1ae04a140ad8f3a2dab09fb88c9a8",
