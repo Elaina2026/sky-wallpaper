@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Linhdz",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0936d527.mp4",
+      "sha256": "8b6070701cfbac1558a5625b0c37045c81bc8f563e0b80f9f5abb51ef91cabb0",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "linh4747",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0936d527.jpg"
+    },
+    {
       "name": "BMW M5",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/50d2200c.mp4",
       "sha256": "7894c8b5f8e1876c020277125516d50319498d29c215a7aa3173baac090f15ca",
