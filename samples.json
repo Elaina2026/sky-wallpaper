@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "spiderman-tears-in-the-rain-moewalls-com",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/93f4bae6.mp4",
+      "sha256": "c84dae658221403ca4787f64dde3f10a914dda1e3e0e882bcc93b871d69d38f7",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "TomDaBoiii",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/93f4bae6.jpg"
+    },
+    {
       "name": "Linhdz",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0936d527.mp4",
       "sha256": "8b6070701cfbac1558a5625b0c37045c81bc8f563e0b80f9f5abb51ef91cabb0",
