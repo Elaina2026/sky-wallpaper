@@ -4,7 +4,7 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 
 ## Table of contents
 
-- [What's new in 1.2.3](#whats-new-in-123)
+- [What's new in 1.2.4](#whats-new-in-124)
 - [Why Sky Wallpaper](#why-sky-wallpaper)
 - [Features](#features)
 - [System requirements](#system-requirements)
@@ -17,13 +17,23 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 - [Status / roadmap](#status--roadmap)
 - [License](#license)
 
+## What's new in 1.2.4
+
+- **Frame-exact pause/resume (zero frame drift):** the player now uses a deterministic integer (128-bit) playhead anchored to one QPC timestamp instead of accumulating timer deltas. Pausing freezes the exact frame on screen and resumes at the very next frame — never repeating the frozen frame, never skipping one, regardless of timer jitter or how long the pause lasts. All scheduling arithmetic uses rational frame periods (no floating-point drift, no `nearest` rounding), so a 23.976 / 24 / 30 / 60 / 120 / 240 FPS video stays locked to its timeline even after hours of playback. Playback on Linux uses the same playhead model with a monotonic clock.
+- **Instant pause (event-driven):** WinEvent hooks for exactly two events (`EVENT_SYSTEM_FOREGROUND`, `EVENT_SYSTEM_MINIMIZEEND`) plus `WM_POWERBROADCAST` trigger the pause check immediately (< 1 ms) instead of waiting for the 400 ms status poll; the poll remains only as a safety net.
+- **Post-update fixes (rebuilt 2026-12-28):** playback now always starts at frame 0 even if the playhead drifted while the player was hard-paused without a surface (fixes "apply does nothing" after updating); the quick-switch overlay is skipped while a fullscreen game/app is in the foreground and is force-closed after 20 seconds, so it can never steal focus or leave a topmost window over a game.
+- **Friendlier codec errors:** missing-decoder failures such as `0xC00D5212` (`MF_E_TOPO_CODEC_NOT_FOUND`) now explain which codecs to install (HEVC / AV1 / VP9 Video Extensions from Microsoft Store).
+- **Studio startup diagnostics:** if the OpenGL UI cannot start (very old GPUs / Microsoft Basic Display Adapter), Studio writes `studio.log` next to `settings.json` and shows a clear Windows message box instead of silently failing.
+- **Self-healing autostart:** `autostart_enabled()` verifies the `Run` registry value and rewrites it automatically when it points to an old or missing `rwp-player.exe` path.
+- **Sample download counts fixed:** GitHub's unauthenticated API allows only 60 requests/hour per IP (shared NATs exhaust it quickly, so counts showed 0). Counts now come from the Apps Script stats endpoint (server-side token, cached 10 minutes — requires redeploying the updated `Code.gs`), then the signed-in user's token, then cached `downloads.json`.
+
 ## What's new in 1.2.3
 
 - **3D quick-switcher overlay (`rwp-switcher`):** press global hotkeys (`Ctrl+Alt+Right` / `Ctrl+Alt+Left` by default) to browse and switch wallpapers in a smooth 3D carousel without opening Studio.
 - **Smoother switcher transitions:** cached GDI text masks (rendered only when selection changes), exact trapezoid scanline clipping per 3D card, dirty-row buffer clearing, stack-allocated slot sorting, center-first thumbnail loading, and avoiding redundant layered window updates.
 - **Global hotkeys & theme customization:** configure next/previous wallpaper hotkeys and customize Studio background and text colors in Settings.
 
-- **Linux support (preview / in progress):** XDG data paths and Unix Domain Socket IPC in `rwp-common`, one-shot `ffmpeg` conversion backend (`rwp-compiler::ffmpeg`) enabling `rwp-pack pack` on Linux with automatic H.265 → H.264 fallback, minimal Linux `rwp-player` daemon (`linux.rs`), distro-aware H.264/H.265 VA-API setup script (`linux/install.sh`), and Ubuntu CI workflow (`.github/workflows/linux.yml`) that tests and uploads Linux preview binaries. See [`linux/README.md`](linux/README.md) for architecture details.
+- **Linux support (VA-API + Wayland DMA-BUF multi-monitor + X11 fallback):** XDG data paths and Unix Domain Socket IPC in `rwp-common`, one-shot `ffmpeg` conversion backend (`rwp-compiler::ffmpeg`) enabling `rwp-pack pack` on Linux with automatic H.265 → H.264 fallback, full `rwp-studio` Linux build, minimal `rwp-player` Linux GPU backend (`linux_va.c` direct `libva` H.264/HEVC slice decode + `linux_wayland.rs` `zwlr_layer_shell_v1` + `wp_viewporter` cover-crop + multi-monitor `sync_all_monitors` + `zwp_linux_dmabuf_v1` zero-copy display + X11 VA-API `vaPutSurface` fallback, zero ffmpeg/mpv/GStreamer/OpenGL/Vulkan overhead), distro-aware H.264/H.265 setup script (`linux/install.sh`), and `SkyWallpaper-1.2.4-x86_64.AppImage` attached to the `v1.2.3` release (CI-verified on Ubuntu; live GPU testing feedback welcome). See [`linux/README.md`](linux/README.md) for architecture details.
 
 ## What's new in 1.2.2
 
@@ -76,14 +86,14 @@ Notes on that table:
 - A GPU with hardware video decode support (practically any GPU from the last decade qualifies; this is the same decoder Windows itself uses to play video).
 - No specific RAM/CPU minimums beyond what's needed to run Windows itself — the app's own footprint is a few megabytes.
 
-### Linux (preview / in progress)
-- `ffmpeg` (only used during one-time conversion, 0 MB background RAM) and `libva` / VA-API GPU drivers.
-- Run [`linux/install.sh`](linux/install.sh) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`.
-- `rwp-pack` (video → `.rwp` v2/v3 converter & verifier) and the minimal `rwp-player` Unix-socket daemon build on Ubuntu CI; the Wayland `wlr-layer-shell + libva + DMA-BUF` GPU presenter is planned next. See [`linux/README.md`](linux/README.md).
+### Linux (`SkyWallpaper-1.2.4-x86_64.AppImage`)
+- `ffmpeg` (only used during one-time conversion, 0 MB background RAM), `libva` / VA-API GPU drivers, and either a Wayland compositor supporting `zwlr_layer_shell_v1` + `zwp_linux_dmabuf_v1` v3+ (with optional `wp_viewporter` for cover-crop scaling and multi-monitor sync) or an X11 session with VA-API (`vaPutSurface` fallback).
+- Download `SkyWallpaper-1.2.4-x86_64.AppImage` from the `v1.2.4` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.4-x86_64.AppImage && ./SkyWallpaper-1.2.4-x86_64.AppImage` (CI-verified on Ubuntu; live GPU feedback welcome).
+- Run [`linux/install.sh`](linux/install.sh) (`--codecs`) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`. See [`linux/README.md`](linux/README.md).
 
 ## Installation
 
-1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.3-setup.exe`.
+1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.4-setup.exe`.
 2. Run the installer. It does **not** require administrator rights and installs under your own user profile.
 3. Launch **Sky Wallpaper** from the Start menu (or let the installer's finish screen launch it for you).
 4. Go to **Library → Add video...**, pick a video file from your PC.
@@ -134,7 +144,7 @@ The fallback has not yet been confirmed on the affected hardware. `%LOCALAPPDATA
 
 ## Building from source
 
-The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.3.zip` on the [Releases](../../releases) page) and directly in this repository.
+The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.4.zip` on the [Releases](../../releases) page) and directly in this repository.
 
 Requirements:
 - [Rust](https://www.rust-lang.org/) (stable toolchain, 2021 edition), installed via `rustup`.
@@ -151,7 +161,7 @@ This produces `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` under `
 ```powershell
 $bin  = (Resolve-Path "target\release").Path
 $icon = (Resolve-Path "crates\rwp-studio\sky.ico").Path
-$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.3-setup.exe"
+$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.4-setup.exe"
 & "C:\Program Files (x86)\NSIS\makensis.exe" "-DBIN=$bin" "-DICON=$icon" "-DOUT=$out" installer\sky-wallpaper.nsi
 ```
 
@@ -173,6 +183,8 @@ See [How the low memory usage works](#how-the-low-memory-usage-works) above — 
 Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
+
+**Shipped in 1.2.4:** frame-exact pause/resume with an integer rational playhead (zero drift, no repeated/skipped frame); event-driven pause via WinEvent hooks + power broadcast; friendly `0xC00D5212` codec message; Studio OpenGL init logging (`studio.log`) + error message box; self-healing autostart registry entry.
 
 **Shipped in 1.2.3:** 3D quick-switcher overlay (`rwp-switcher`) with global hotkeys (`Ctrl+Alt+Right` / `Ctrl+Alt+Left` by default); smoother carousel rendering (cached text masks, scanline trapezoid clipping, dirty-row clearing, center-first thumbnail loading); customizable Studio background and text colors.
 

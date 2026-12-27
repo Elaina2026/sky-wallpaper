@@ -487,8 +487,7 @@ pub struct Stats {
     /// Máy chủ có nhận ra người đăng nhập không; không thì `mine` chưa đáng tin.
     pub known: bool,
     pub names: std::collections::HashMap<String, String>,
-    /// GitHub tự đếm lượt tải của tệp trong Release.
-    #[serde(skip)]
+    /// Lượt tải từng video mẫu (mã video ⇒ số lượt). Máy chủ trả kèm nếu có; không thì tự hỏi GitHub.
     pub downloads: std::collections::HashMap<String, u64>,
 }
 
@@ -521,6 +520,41 @@ fn inbox_value(q: serde_json::Value) -> Result<serde_json::Value, String> {
     }
 }
 
+fn downloads_file() -> PathBuf {
+    paths::data_dir().join("downloads.json")
+}
+
+/// Số lượt tải lấy được lần trước (để vẫn hiện khi GitHub tạm không cho hỏi).
+pub fn load_downloads() -> std::collections::HashMap<String, u64> {
+    std::fs::read(downloads_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_downloads(d: &std::collections::HashMap<String, u64>) {
+    let _ = std::fs::create_dir_all(paths::data_dir());
+    let _ = std::fs::write(downloads_file(), serde_json::to_vec(d).unwrap_or_default());
+}
+
+fn parse_downloads(r: &serde_json::Value) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    for a in r["assets"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(n)) = (a["name"].as_str().and_then(|s| s.strip_suffix(".mp4")), a["download_count"].as_u64()) {
+            out.insert(id.to_owned(), n);
+        }
+    }
+    out
+}
+
+/// Hỏi API GitHub. Có token người dùng ⇒ 5000 lượt/giờ thay vì 60 lượt/giờ dùng chung theo IP.
+fn fetch_downloads(token: Option<&str>) -> Result<std::collections::HashMap<String, u64>, String> {
+    const URL: &str = "https://api.github.com/repos/HordSky/sky-wallpaper/releases/tags/samples";
+    let data = match token {
+        Some(t) => http_auth(URL, t)?,
+        None => http(URL, None)?,
+    };
+    let r: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    Ok(parse_downloads(&r))
+}
+
 /// Lỗi phần nào thì phần đó để trống, danh sách mẫu vẫn hiện.
 pub fn stats() -> Stats {
     let token = if has_token() { valid_token().ok() } else { None };
@@ -528,12 +562,23 @@ pub fn stats() -> Stats {
         .ok()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    if let Ok(r) = json::<serde_json::Value>("https://api.github.com/repos/HordSky/sky-wallpaper/releases/tags/samples", None) {
-        for a in r["assets"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(n)) = (a["name"].as_str().and_then(|s| s.strip_suffix(".mp4")), a["download_count"].as_u64()) {
-                out.downloads.insert(id.to_owned(), n);
-            }
+    // Lượt tải: ưu tiên số liệu máy chủ trả kèm (Apps Script dùng token riêng, không bị giới hạn
+    // 60 lượt/giờ theo IP của API công khai); chưa có thì hỏi GitHub bằng token người dùng nếu
+    // đã đăng nhập, cuối cùng mới hỏi ẩn danh.
+    if out.downloads.is_empty() {
+        let fetched = match token.as_deref() {
+            Some(t) => fetch_downloads(Some(t)).or_else(|_| fetch_downloads(None)),
+            None => fetch_downloads(None),
+        };
+        if let Some(d) = fetched.ok().filter(|d| !d.is_empty()) {
+            out.downloads = d;
         }
+    }
+    // Lấy được số mới thì nhớ lại; API lỗi/hết lượt thì vẫn hiện số lần trước thay vì 0.
+    if out.downloads.is_empty() {
+        out.downloads = load_downloads();
+    } else {
+        save_downloads(&out.downloads);
     }
     out
 }

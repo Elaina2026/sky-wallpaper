@@ -295,11 +295,15 @@ struct Daemon {
     wayland: Option<WaylandPresenter>,
     state: PlayerState,
     last_error: String,
-    elapsed_100ns: i64,
-    last_tick: Instant,
+    /// Playhead tất định theo đồng hồ monotonic (đơn vị 100 ns, tần số 10 MHz).
+    playhead: pacing::Playhead,
+    mono_start: Instant,
     last_frame: Option<u32>,
     quit: bool,
 }
+
+/// Tần số danh nghĩa của đồng hồ monotonic quy về đơn vị 100 ns.
+const MONO_FREQ: i64 = pacing::UNITS as i64;
 
 impl Daemon {
     fn new() -> Self {
@@ -311,8 +315,8 @@ impl Daemon {
             wayland: None,
             state: PlayerState::Idle,
             last_error: String::new(),
-            elapsed_100ns: 0,
-            last_tick: Instant::now(),
+            playhead: pacing::Playhead::new(0),
+            mono_start: Instant::now(),
             last_frame: None,
             quit: false,
         };
@@ -331,6 +335,23 @@ impl Daemon {
         self.last_frame = None;
     }
 
+    /// Thời điểm hiện tại trên đồng hồ monotonic, đơn vị 100 ns.
+    fn now(&self) -> i64 {
+        self.mono_start.elapsed().as_nanos() as i64 / 100
+    }
+
+    /// Đóng băng playhead ngay sau khung vừa hiển thị (giống Windows): khi tiếp tục
+    /// sẽ phát đúng khung `shown + 1`, không lặp khung, không nhảy khung.
+    fn freeze_playhead(&mut self) {
+        let Some(s) = self.stream.as_ref() else { return };
+        let now = self.now();
+        let shown = self
+            .last_frame
+            .unwrap_or_else(|| self.playhead.frame_index(now, MONO_FREQ, s.fps, s.frame_count));
+        let fc = s.frame_count;
+        self.playhead.freeze_after(shown, fc);
+    }
+
     fn load_wallpaper(&mut self, path: &Path) -> Result<(), String> {
         let kind = v2::detect(path).map_err(|e| format!("{}: {e}", path.display()))?;
         match kind {
@@ -339,8 +360,8 @@ impl Daemon {
                 self.stop_gpu();
                 self.stream = Some(s);
                 self.wallpaper = Some(path.to_path_buf());
-                self.elapsed_100ns = 0;
-                self.last_tick = Instant::now();
+                let now = self.now();
+                self.playhead.reset(now);
                 self.last_error = String::new();
                 self.try_start_gpu();
                 Ok(())
@@ -354,6 +375,7 @@ impl Daemon {
             self.state = PlayerState::HardPause(PauseReason::Battery);
             return;
         }
+        let now = self.now();
         let Some(stream) = self.stream.as_mut() else {
             self.state = PlayerState::Idle;
             return;
@@ -372,7 +394,7 @@ impl Daemon {
                     self.wayland = Some(wl);
                     self.state = PlayerState::Playing;
                     self.last_error.clear();
-                    self.last_tick = Instant::now();
+                    self.playhead.reanchor(now);
                     self.step_frame();
                     return;
                 }
@@ -388,7 +410,7 @@ impl Daemon {
                     self.wayland = None;
                     self.state = PlayerState::Playing;
                     self.last_error.clear();
-                    self.last_tick = Instant::now();
+                    self.playhead.reanchor(now);
                     self.step_frame();
                     return;
                 }
@@ -408,6 +430,7 @@ impl Daemon {
     }
 
     fn step_frame(&mut self) {
+        let now = self.now();
         let (Some(stream), Some(dec)) = (self.stream.as_mut(), self.decoder.as_mut()) else {
             return;
         };
@@ -419,11 +442,7 @@ impl Daemon {
                 return;
             }
         }
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_tick).min(Duration::from_secs(1));
-        self.last_tick = now;
-        self.elapsed_100ns += (dt.as_nanos() / 100) as i64;
-        let idx = pacing::frame_index(self.elapsed_100ns, stream.fps, stream.frame_count, true);
+        let idx = self.playhead.frame_index(now, MONO_FREQ, stream.fps, stream.frame_count);
         if self.last_frame == Some(idx) {
             if let Some(wl) = self.wayland.as_mut() {
                 wl.pump();
@@ -464,9 +483,17 @@ impl Daemon {
         }
         if self.settings.pause_on_battery && on_battery() {
             if self.state != PlayerState::HardPause(PauseReason::Battery) {
+                if self.state == PlayerState::Playing {
+                    self.freeze_playhead();
+                }
                 self.stop_gpu();
                 self.state = PlayerState::HardPause(PauseReason::Battery);
             }
+            return;
+        }
+        if self.state == PlayerState::HardPause(PauseReason::Battery) {
+            // Có điện trở lại: tiếp tục đúng khung kế tiếp sau khung đã đóng băng.
+            self.try_start_gpu();
             return;
         }
         if self.state == PlayerState::Playing {
@@ -474,11 +501,15 @@ impl Daemon {
         }
     }
 
+    /// Ngủ tới đúng khe hiển thị kế tiếp (theo playhead) thay vì ngủ cố định 1/fps.
     fn frame_sleep(&self) -> Duration {
         match (self.state, &self.stream) {
             (PlayerState::Playing, Some(s)) => {
-                let fps = self.settings.fps.min(s.fps).max(1);
-                Duration::from_micros(1_000_000 / u64::from(fps))
+                let now = self.now();
+                let play_fps = self.settings.fps.min(s.fps).max(1);
+                let next = self.playhead.next_tick(now, MONO_FREQ, s.fps, play_fps);
+                let units = (next - now).max(1) as u64;
+                Duration::from_nanos(units.saturating_mul(100)).min(Duration::from_millis(1000))
             }
             _ => Duration::from_millis(200),
         }

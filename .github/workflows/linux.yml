@@ -69,10 +69,10 @@ jobs:
           ./target/release/rwp-pack
           ls -lh ./target/release/rwp-studio ./target/release/rwp-player ./target/release/rwp-pack
 
-      - name: Build AppImage (SkyWallpaper-1.2.3-x86_64.AppImage)
+      - name: Build AppImage (SkyWallpaper-1.2.4-x86_64.AppImage)
         working-directory: ${{ github.workspace }}
         run: |
-          rm -rf AppDir SkyWallpaper-1.2.3-x86_64.AppImage appimagetool.AppImage
+          rm -rf AppDir SkyWallpaper-1.2.4-x86_64.AppImage appimagetool.AppImage
           mkdir -p AppDir/usr/bin AppDir/usr/share/sky-wallpaper AppDir/usr/share/icons/hicolor/256x256/apps
           cp rust-wallpaper/target/release/rwp-studio AppDir/usr/bin/
           cp rust-wallpaper/target/release/rwp-player AppDir/usr/bin/
@@ -92,14 +92,14 @@ jobs:
           chmod +x AppDir/AppRun
           curl -fsSL -o appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool.AppImage
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool.AppImage AppDir SkyWallpaper-1.2.3-x86_64.AppImage
-          ls -lh SkyWallpaper-1.2.3-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool.AppImage AppDir SkyWallpaper-1.2.4-x86_64.AppImage
+          ls -lh SkyWallpaper-1.2.4-x86_64.AppImage
 
       - name: Upload Linux AppImage artifact
         uses: actions/upload-artifact@v4
         with:
           name: sky-wallpaper-linux-appimage
-          path: SkyWallpaper-1.2.3-x86_64.AppImage
+          path: SkyWallpaper-1.2.4-x86_64.AppImage
           if-no-files-found: error
 
       - name: Upload Linux CI artifact

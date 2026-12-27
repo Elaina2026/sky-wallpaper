@@ -68,6 +68,15 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
     Ok(())
 }
 
+pub fn log_studio(msg: &str) -> String {
+    eprintln!("rwp-studio: {msg}");
+    paths::data_dir().join("studio.log").display().to_string()
+}
+
+pub fn show_error_box(text: &str) {
+    eprintln!("rwp-studio: {text}");
+}
+
 pub fn set_lock_screen_image(_image_path: &Path) -> Result<String, String> {
     Err("Lock screen wallpaper API is currently Windows-only.".into())
 }

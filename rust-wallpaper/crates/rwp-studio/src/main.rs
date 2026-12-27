@@ -28,9 +28,17 @@ fn main() {
         options,
         Box::new(|cc| Ok(Box::new(app::StudioApp::new(cc)))),
     ) {
-        let dir = rwp_common::paths::data_dir();
-        let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::write(dir.join("studio-error.log"), format!("Failed to open Studio UI: {e}\n"));
+        // GUI (OpenGL/eframe) không khởi tạo được: ghi studio.log + hiện hộp thoại dễ hiểu
+        // thay vì chỉ có biểu tượng trên khay mà không có cửa sổ (GPU cũ / driver Basic Display).
+        let log_path = sys::log_studio(&format!("Không khởi tạo được cửa sổ Studio: {e}"));
+        sys::show_error_box(&format!(
+            "Sky Wallpaper Studio không mở được giao diện.\n\n\
+             Chi tiết: {e}\n\n\
+             Nguyên nhân thường gặp: driver đồ họa quá cũ, hoặc máy đang dùng Microsoft Basic Display Adapter \
+             (chỉ có OpenGL 1.1) nên không đủ cho giao diện OpenGL của Studio.\n\
+             Hãy cài driver GPU mới nhất từ trang của Intel / AMD / NVIDIA rồi thử lại.\n\n\
+             Nhật ký chi tiết đã ghi vào:\n{log_path}"
+        ));
     }
     std::process::exit(0);
 }

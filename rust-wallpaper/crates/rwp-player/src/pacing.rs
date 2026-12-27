@@ -1,46 +1,84 @@
-//! Toán nhịp khung: lưới thời gian neo vào một mốc gốc và chỉ số khung theo thời gian.
+//! Toán nhịp khung: playhead tất định trên timeline, không cộng dồn sai số.
 //!
 //! Thuần tính toán (không gọi Windows) nên chạy được unit test ở mọi hệ điều hành.
-//! Mọi phép tính dùng số nguyên 128 bit: không trôi do làm tròn `tần số / fps`.
+//! Mọi phép tính dùng số nguyên 128 bit: không trôi do làm tròn `tần số / fps`,
+//! và không phụ thuộc độ trễ (jitter) của timer.
 
-/// Thời điểm (đơn vị QPC) của khe thứ `n` trên lưới: `gốc + n × num/den` giây.
-pub fn slot_time(origin: i64, n: i128, freq: i64, num: i64, den: i64) -> i64 {
-    origin + (n * freq as i128 * num as i128 / den.max(1) as i128) as i64
+/// 1 giây tính bằng đơn vị 100 ns (đơn vị thời gian của QPC/Windows).
+pub const UNITS: i128 = 10_000_000;
+
+/// Vị trí phát (playhead) chính xác tuyệt đối.
+///
+/// Tại thời điểm QPC `t`, vị trí phát là `num_at(t) / fps` (đơn vị 100 ns).
+/// Vì chỉ neo vào một mốc `origin` duy nhất và tính bằng số nguyên phân số,
+/// vị trí **không trôi** dù chạy bao lâu và **không phụ thuộc** lúc timer kêu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Playhead {
+    /// Vị trí (đơn vị: 100 ns × fps) tại mốc `origin`.
+    num: i128,
+    /// Thời điểm QPC (tick) của mốc đo hiện tại.
+    origin: i64,
 }
 
-/// Khe kế tiếp nằm SAU thời điểm `t`.
-///
-/// Nếu xử lý một khung quá lâu (vượt một chu kỳ), các khe đã lỡ bị bỏ qua thay vì
-/// cộng thêm trọn một chu kỳ vào sau thời điểm xử lý xong. Cách cũ
-/// (`now + interval`) biến mọi lần "vừa quá hạn" thành chu kỳ gấp đôi.
-pub fn next_slot_after(origin: i64, t: i64, freq: i64, num: i64, den: i64) -> i64 {
-    let elapsed = (t - origin).max(0) as i128;
-    let denom = (freq as i128 * num as i128).max(1);
-    let mut n = elapsed * den.max(1) as i128 / denom; // ước lượng số khe đã trôi qua
-    // `slot_time` làm tròn xuống nên ước lượng có thể thiếu 1: chỉnh cho tới khi mốc nằm sau `t`.
-    loop {
-        let next = slot_time(origin, n + 1, freq, num, den);
-        if next > t {
-            return next;
+impl Playhead {
+    /// Playhead đứng ở đầu video (khung 0) tại thời điểm `now`.
+    pub fn new(now: i64) -> Self {
+        Self { num: 0, origin: now }
+    }
+
+    /// Đặt lại về đầu video (khung 0) tại `now`.
+    pub fn reset(&mut self, now: i64) {
+        self.num = 0;
+        self.origin = now;
+    }
+
+    /// Dời mốc đo về `now`, **giữ nguyên vị trí** (dùng khi tiếp tục phát).
+    pub fn reanchor(&mut self, now: i64) {
+        self.origin = now;
+    }
+
+    /// Vị trí tại thời điểm `t` (đơn vị 100 ns × fps).
+    pub fn num_at(&self, t: i64, freq: i64, fps: u32) -> i128 {
+        let dt = (t - self.origin).max(0) as i128;
+        self.num + dt * UNITS * fps.max(1) as i128 / freq.max(1) as i128
+    }
+
+    /// Chỉ số khung của file cần hiển thị tại thời điểm `t` (làm tròn xuống, lặp theo `frame_count`).
+    /// Khung `n` bắt đầu đúng tại vị trí `n × 10^7` nên ranh giới khung không bao giờ bị làm tròn lệch.
+    pub fn frame_index(&self, t: i64, freq: i64, fps: u32, frame_count: u32) -> u32 {
+        if frame_count == 0 {
+            return 0;
         }
-        n += 1;
+        let n = self.num_at(t, freq, fps) / UNITS;
+        (n % frame_count as i128) as u32
     }
-}
 
-/// Chỉ số khung cho thời gian phát `elapsed_100ns` (đơn vị 100 ns), lặp vòng theo `frame_count`.
-///
-/// `nearest = true`: lấy khung GẦN nhất theo thời gian (làm tròn). Timer luôn kích hoạt
-/// trễ một chút, nên với `floor` chỉ cần độ trễ dao động quanh ranh giới là khung bị
-/// lặp rồi bị nhảy; làm tròn chịu được độ trễ tới nửa chu kỳ.
-/// `nearest = false`: `floor` như bản cũ (để so sánh A/B).
-pub fn frame_index(elapsed_100ns: i64, fps: u32, frame_count: u32, nearest: bool) -> u32 {
-    if frame_count == 0 {
-        return 0;
+    /// Đóng băng tại khung `shown` vừa hiển thị xong: đặt vị trí đúng tại ranh giới đầu khung
+    /// `shown + 1`. Khi tiếp tục phát, khung kế tiếp hiển thị là `shown + 1` — không lặp lại
+    /// khung cũ, không nhảy khung.
+    pub fn freeze_after(&mut self, shown: u32, frame_count: u32) {
+        let fc = frame_count.max(1) as i128;
+        let next = (shown as i128 + 1) % fc;
+        self.num = next * UNITS;
     }
-    let e = elapsed_100ns.max(0) as i128;
-    let scaled = e * fps as i128; // đơn vị: khung × 1e7
-    let n = if nearest { (scaled + 5_000_000) / 10_000_000 } else { scaled / 10_000_000 };
-    (n % frame_count as i128) as u32
+
+    /// Thời điểm QPC của khe hiển thị kế tiếp sau `t` (sau ranh giới gần nhất), với
+    /// chu kỳ hiển thị `1 / play_fps` giây. Làm tròn lên nên timer không bao giờ kêu sớm.
+    pub fn next_tick(&self, t: i64, freq: i64, file_fps: u32, play_fps: u32) -> i64 {
+        let ff = file_fps.max(1) as i128;
+        let pf = play_fps.max(1) as i128;
+        let f = freq.max(1) as i128;
+        let unit = UNITS * ff; // một khung file, quy về đơn vị num
+        let num_t = self.num_at(t, freq, file_fps);
+        // Khe thứ `n` (n ≥ 1) rơi tại num = n × unit / pf (đúng chu kỳ 1/play_fps giây).
+        let n = num_t * pf / unit + 1;
+        // t_n = origin + ceil((n×unit/pf − num) × freq / unit)
+        //     = origin + ceil((n×unit − num×pf) × freq / (unit × pf))
+        let delta = (n * unit - self.num * pf).max(1);
+        let den = unit * pf;
+        let ticks = (delta * f + den - 1) / den;
+        self.origin + ticks as i64
+    }
 }
 
 /// Số khung bị nhảy qua giữa hai lần vẽ liên tiếp (`prev` → `cur`), có tính vòng lặp.
@@ -72,6 +110,7 @@ pub fn decode_plan(decoded: Option<u32>, target: u32) -> DecodePlan {
         _ => DecodePlan::Restart,
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,62 +118,127 @@ mod tests {
     const F: i64 = 10_000_000; // 10 MHz, tần số QPC thường gặp trên Windows 11
 
     #[test]
-    fn slot_grid_has_no_drift() {
-        // 60 fps: F/60 không chia hết, khe 600 000 phải rơi đúng 10 000 000 tick (1000 s).
-        assert_eq!(slot_time(0, 600_000, F, 1, 60), 100_000_000_000);
-        assert_eq!(slot_time(1234, 60, F, 1, 60), 1234 + F);
-    }
-
-    #[test]
-    fn next_slot_basic() {
-        let i = F / 60; // 166 666,67
-        // Vừa qua gốc: khe kế là khe 1.
-        assert_eq!(next_slot_after(0, 0, F, 1, 60), slot_time(0, 1, F, 1, 60));
-        // Đang ở giữa khe 3: khe kế là khe 4.
-        assert_eq!(next_slot_after(0, 3 * i + 1000, F, 1, 60), slot_time(0, 4, F, 1, 60));
-        // Đúng trên một khe: sang khe sau (không trả về chính nó).
-        let s5 = slot_time(0, 5, F, 1, 60);
-        assert!(next_slot_after(0, s5, F, 1, 60) > s5);
-    }
-
-    #[test]
-    fn overrun_skips_missed_slots_instead_of_doubling_period() {
-        // Xử lý xong ở 1,2 chu kỳ sau khe 0: cách cũ hẹn tại 1,2 + 1 = 2,2 chu kỳ,
-        // lưới mới hẹn ở khe 2 (đúng 2,0 chu kỳ).
-        let i = F as f64 / 60.0;
-        let after = (1.2 * i) as i64;
-        let next = next_slot_after(0, after, F, 1, 60);
-        assert_eq!(next, slot_time(0, 2, F, 1, 60));
-        assert!((next as f64) < after as f64 + i);
-    }
-
-    #[test]
-    fn slow_cadence_400ms() {
-        assert_eq!(next_slot_after(0, F / 10, F, 2, 5), F * 4 / 10);
-    }
-
-    #[test]
-    fn frame_index_nearest_survives_timer_lateness() {
-        // Tick thứ k vào lúc k×I + trễ; trễ dao động 0..7 ms (< nửa chu kỳ 8,33 ms).
-        let i_100ns = 10_000_000i64 / 60;
-        for k in 0..600i64 {
-            for late_ms in [0i64, 1, 3, 5, 7] {
-                let t = k * 10_000_000 / 60 + late_ms * 10_000;
-                assert_eq!(frame_index(t, 60, 100_000, true), k as u32, "k={k} late={late_ms}");
-            }
+    fn frame_index_is_exact_after_ten_hours_no_drift() {
+        // 10 giờ phát liên tục: vị trí phải rơi đúng từng khung, sai số = 0.
+        for fps in [24u32, 30, 60, 120, 240] {
+            let ph = Playhead::new(12345);
+            let t = 12345 + 10 * 3600 * F;
+            let total_frames = 10 * 3600 * fps as i64;
+            assert_eq!(ph.frame_index(t, F, fps, 100_000), (total_frames % 100_000) as u32, "fps={fps}");
+            // Lệch sớm 1 tick (100 ns) so với ranh giới khung ⇒ vẫn là khung trước đó.
+            assert_eq!(
+                ph.frame_index(t - 1, F, fps, 100_000),
+                ((total_frames - 1) % 100_000) as u32,
+                "fps={fps} (sớm 1 tick)"
+            );
         }
-        // `floor` thì trễ âm (tick tới sớm hơn khe vài tick làm tròn) làm lặp khung.
-        let t_early = 5 * i_100ns - 1;
-        assert_eq!(frame_index(t_early, 60, 100_000, false), 4);
-        assert_eq!(frame_index(t_early, 60, 100_000, true), 5);
     }
 
     #[test]
-    fn frame_index_wraps_and_handles_degenerate() {
-        assert_eq!(frame_index(10_000_000, 60, 60, true), 0); // đúng 1 s = hết 60 khung => về 0
-        assert_eq!(frame_index(10_000_000 + 166_667, 60, 60, true), 1);
-        assert_eq!(frame_index(5, 60, 0, true), 0);
-        assert_eq!(frame_index(-100, 60, 10, true), 0);
+    fn next_tick_matches_rational_period() {
+        let ph = Playhead::new(1000);
+        // 60 fps, QPC 10 MHz: chu kỳ = 166 666,67 tick ⇒ khe 1 tại ceil = 166 667, khe 2 tại 333 334.
+        let t1 = ph.next_tick(1000, F, 60, 60);
+        assert_eq!(t1, 1000 + 166_667);
+        let t2 = ph.next_tick(t1, F, 60, 60);
+        assert_eq!(t2, 1000 + 333_334);
+        // Khe 60 (đúng 1 giây) rơi đúng 10 000 000 tick.
+        let mut t = 1000;
+        for _ in 0..60 {
+            t = ph.next_tick(t, F, 60, 60);
+        }
+        assert_eq!(t, 1000 + F);
+        // Chu kỳ không chia hết: play 30 fps trên file 60 fps ⇒ mỗi khe 1/30 s.
+        let ph = Playhead::new(0);
+        assert_eq!(ph.next_tick(0, F, 60, 30), 333_334);
+        // Tần số QPC lạ (3 579 545 Hz): vẫn không trôi sau 1 giờ.
+        let freq = 3_579_545i64;
+        let ph = Playhead::new(0);
+        let mut t = 0;
+        for _ in 0..(3600 * 60) {
+            t = ph.next_tick(t, freq, 60, 60);
+        }
+        assert!((t - 3600 * freq).abs() <= 1, "t={t} 3600*freq={}", 3600 * freq);
+    }
+
+    #[test]
+    fn timer_jitter_never_repeats_or_skips_frames() {
+        // Giả lập timer kêu trễ ngẫu nhiên 0..7 ms trong 600 khung liên tiếp.
+        let ph = Playhead::new(0);
+        let mut t = 0i64;
+        let mut shown: Option<u32> = None;
+        let mut seed = 0x1234_5678u64;
+        for _ in 0..600 {
+            t = ph.next_tick(t, F, 60, 60);
+            let jitter = ((seed >> 33) % 7_000 + 1) as i64; // 1..7000 đơn vị 100 ns = 0,1..0,7 ms
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let idx = ph.frame_index(t + jitter, F, 60, 100_000);
+            if let Some(prev) = shown {
+                assert_eq!(idx, (prev + 1) % 100_000, "lặp hoặc nhảy khung");
+            }
+            shown = Some(idx);
+        }
+    }
+
+    #[test]
+    fn pause_resume_continues_at_next_frame_without_phase_shift() {
+        let fps = 60u32;
+        let fc = 100_000u32;
+        let mut ph = Playhead::new(0);
+        let mut t = 0i64;
+        // Phát tới khung 100 (tick trễ nhẹ mỗi lần).
+        let mut shown = 0u32;
+        for _ in 0..100 {
+            t = ph.next_tick(t, F, fps, fps);
+            shown = ph.frame_index(t + 300, F, fps, fc);
+        }
+        assert_eq!(shown, 100);
+        // Pause: đóng băng sau khung vừa hiển thị (vị trí đứng yên suốt lúc pause).
+        ph.freeze_after(shown, fc);
+        // Nằm pause 3,7 giây rồi resume: neo tại thời điểm resume ⇒ vị trí không đổi dù pause bao lâu.
+        let resumed_at = t + 37_000_000;
+        ph.reanchor(resumed_at);
+        assert_eq!(ph.frame_index(resumed_at, F, fps, fc), 101, "khung kế tiếp phải là 101");
+        // Tick đầu tiên ngay lúc resume hiện 101 (app đánh thức vòng lặp tức thì),
+        // khe kế tiếp mới là 102, 103... đúng chu kỳ 1/60 s.
+        let t1 = ph.next_tick(resumed_at, F, fps, fps);
+        assert_eq!(ph.frame_index(t1 + 300, F, fps, fc), 102);
+        let t2 = ph.next_tick(t1, F, fps, fps);
+        assert_eq!(ph.frame_index(t2 + 300, F, fps, fc), 103);
+        // Độ dài một chu kỳ sau resume vẫn đúng 1/60 s.
+        assert_eq!(t1 - resumed_at, 166_667);
+        assert_eq!(t2 - t1, 166_667);
+    }
+
+    #[test]
+    fn pause_at_loop_wrap_continues_at_frame_zero() {
+        let mut ph = Playhead::new(0);
+        ph.freeze_after(999, 1000);
+        assert_eq!(ph.frame_index(0, F, 60, 1000), 0);
+    }
+
+    #[test]
+    fn play_below_file_fps_keeps_constant_step() {
+        // File 60 fps nhưng phát 30 fps: mỗi khe nhảy đúng 2 khung file, không lặp.
+        let ph = Playhead::new(0);
+        let mut t = 0i64;
+        let mut prev: Option<u32> = None;
+        for _ in 0..120 {
+            t = ph.next_tick(t, F, 60, 30);
+            let idx = ph.frame_index(t + 300, F, 60, 10_000);
+            if let Some(p) = prev {
+                assert_eq!(idx, (p + 2) % 10_000);
+            }
+            prev = Some(idx);
+        }
+    }
+
+    #[test]
+    fn degenerate_inputs_are_safe() {
+        let ph = Playhead::new(0);
+        assert_eq!(ph.frame_index(123, F, 60, 0), 0);
+        assert!(ph.next_tick(0, F, 0, 0) > 0);
+        assert_eq!(Playhead::new(50).frame_index(10, F, 60, 10), 0); // t trước origin
     }
 
     #[test]

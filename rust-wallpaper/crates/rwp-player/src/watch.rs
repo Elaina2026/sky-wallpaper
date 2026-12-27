@@ -7,6 +7,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const SHELL_CLASSES: &[&str] = &[
@@ -106,6 +107,78 @@ unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
 pub fn on_battery() -> bool {
     let mut s = SYSTEM_POWER_STATUS::default();
     unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.ACLineStatus == 0 }
+}
+
+/// Callback WinEvent (WINEVENT_OUTOFCONTEXT): user32 gọi trên chính thread đã cài hook,
+/// qua vòng lặp message. Chỉ đẩy tín hiệu "kiểm tra lại trạng thái" (không gọi sync_state
+/// trực tiếp trong callback để tránh tái nhập).
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if hwnd.0.is_null() || id_object != 0 || id_child != 0 {
+        return;
+    }
+    crate::app::request_recheck();
+}
+
+/// WinEvent hook theo dõi đổi foreground / minimize / move-size. Nhờ đó việc pause
+/// (fullscreen / maximized) xảy ra ngay khi sự kiện tới, không chờ nhịp poll 400 ms.
+pub struct Hooks(Vec<HWINEVENTHOOK>);
+
+impl Hooks {
+    pub fn install() -> Hooks {
+        let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+        // Chỉ nghe đúng 2 sự kiện cần cho pause: đổi cửa sổ foreground và hết thu nhỏ.
+        // (Bản trước nghe cả khoảng FOREGROUND..MINIMIZEEND nên mọi sự kiện menu / chuột-capture /
+        // kéo-thả / di chuyển-đổi kích thước / scroll của TẤT CẢ tiến trình đều gọi callback →
+        // sync_state + EnumWindows liên tục ngay giữa lúc ứng dụng khác thu nhỏ/phóng to.)
+        let ranges = [
+            (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND),
+            (EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZEEND),
+        ];
+        let mut hooks = Vec::new();
+        for (ev_min, ev_max) in ranges {
+            let hook = unsafe { SetWinEventHook(ev_min, ev_max, None, Some(on_win_event), 0, 0, flags) };
+            if !hook.is_invalid() {
+                hooks.push(hook);
+            }
+        }
+        Hooks(hooks)
+    }
+}
+
+impl Drop for Hooks {
+    fn drop(&mut self) {
+        for h in self.0.drain(..) {
+            unsafe {
+                let _ = UnhookWinEvent(h);
+            }
+        }
+    }
+}
+
+/// Cửa sổ foreground hiện tại có đang phủ kín màn hình chính không (vd. game fullscreen)?
+/// Dùng cho phím tắt đổi nền: gặp game fullscreen thì đổi thẳng, không mở lớp phủ topmost
+/// (lớp phủ gọi SetForegroundWindow sẽ cướp focus và đẩy game rớt khỏi toàn màn hình).
+pub fn foreground_fullscreen(own_pid: u32) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    if fg.is_invalid() {
+        return false;
+    }
+    let settings = AppSettings {
+        pause_on_fullscreen: true,
+        pause_on_maximized: false,
+        pause_on_battery: false,
+        ..AppSettings::load()
+    };
+    let ctx = Ctx { settings: &settings, own_pid, primary: crate::desktop::primary_monitor(), found: None };
+    matches!(classify(fg, &ctx), Some(PauseReason::Fullscreen))
 }
 
 /// Quyết định có nên Hard Pause hay không (None = tiếp tục phát).

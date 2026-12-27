@@ -15,7 +15,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SetForegroundWindow, ShowWindow, SW_RESTORE, SW_SHOWNORMAL,
+    FindWindowW, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_OK, SW_RESTORE, SW_SHOWNORMAL,
 };
 
 pub const WINDOW_TITLE: &str = "Sky Wallpaper";
@@ -72,16 +72,48 @@ pub fn spawn_player() -> Result<(), String> {
         .map_err(|e| trf("Không chạy được rwp-player: {0}", &[e.to_string()]))
 }
 
-pub fn autostart_enabled() -> bool {
+/// Đọc chuỗi giá trị của khóa `Run\RustWallpaperPlayer` (None nếu chưa có).
+fn read_run_value() -> Option<String> {
     unsafe {
         let mut key = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_QUERY_VALUE, &mut key).is_err() {
-            return false;
+            return None;
         }
-        let r = RegQueryValueExW(key, RUN_VALUE, None, None, None, None);
+        let mut bytes: u32 = 0;
+        let q = RegQueryValueExW(key, RUN_VALUE, None, None, None, Some(&mut bytes));
+        if q.is_err() || bytes == 0 {
+            let _ = RegCloseKey(key);
+            return None;
+        }
+        let mut buf = vec![0u8; bytes as usize];
+        let r = RegQueryValueExW(key, RUN_VALUE, None, None, Some(buf.as_mut_ptr()), Some(&mut bytes));
         let _ = RegCloseKey(key);
-        r.is_ok()
+        if r.is_err() {
+            return None;
+        }
+        buf.truncate(bytes as usize);
+        let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        Some(String::from_utf16_lossy(&units).trim_end_matches('\0').to_string())
     }
+}
+
+/// Lệnh tự khởi động đúng cho bản đang cài (player nằm cạnh Studio).
+fn run_command() -> String {
+    format!("\"{}\"", player_exe().display())
+}
+
+/// Khóa `Run` có đang bật đúng bản đang cài không. Nếu khóa trỏ đường dẫn cũ
+/// (bản cài cũ / file đã bị xóa) hoặc lệch bản mới cài thì tự sửa lại ngay.
+pub fn autostart_enabled() -> bool {
+    let Some(value) = read_run_value() else {
+        return false;
+    };
+    let want = run_command();
+    if value == want {
+        return true;
+    }
+    // Khóa lệch/không còn tồn tại trên đĩa: sửa lại cho đúng bản hiện tại.
+    set_autostart(true).is_ok()
 }
 
 /// Ghi/xóa `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RustWallpaperPlayer`.
@@ -92,7 +124,7 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
             .ok()
             .map_err(|e| trf("Không mở được khóa Run: {0}", &[e.to_string()]))?;
         let result = if enable {
-            let cmd: Vec<u16> = std::ffi::OsString::from(format!("\"{}\"", player_exe().display()))
+            let cmd: Vec<u16> = std::ffi::OsString::from(run_command())
                 .encode_wide()
                 .chain(Some(0))
                 .collect();
@@ -109,6 +141,35 @@ pub fn set_autostart(enable: bool) -> Result<(), String> {
         };
         let _ = RegCloseKey(key);
         result.map_err(|e| trf("Không ghi được khóa Run: {0}", &[e.to_string()]))
+    }
+}
+
+/// Ghi một dòng chẩn đoán vào `studio.log` (cùng thư mục `settings.json`).
+pub fn log_studio(msg: &str) -> String {
+    let dir = rwp_common::paths::data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("studio.log");
+    if std::fs::metadata(&path).map(|m| m.len() > 256 * 1024).unwrap_or(false) {
+        let _ = std::fs::remove_file(&path);
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(f, "[{h:02}:{m:02}:{s:02} UTC] rwp-studio {}: {msg}", env!("CARGO_PKG_VERSION"));
+    }
+    path.display().to_string()
+}
+
+/// Hộp thoại lỗi gốc của Windows — dùng khi cửa sổ GUI (OpenGL) không khởi tạo được.
+pub fn show_error_box(text: &str) {
+    let title = wide(WINDOW_TITLE);
+    let body = wide(text);
+    unsafe {
+        let _ = MessageBoxW(None, PCWSTR(body.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONERROR);
     }
 }
 

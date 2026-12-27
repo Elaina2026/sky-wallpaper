@@ -386,7 +386,7 @@ pub struct Stats {
     pub mine: std::collections::HashSet<String>,
     pub known: bool,
     pub names: std::collections::HashMap<String, String>,
-    #[serde(skip)]
+    /// Lượt tải từng video mẫu (mã video ⇒ số lượt). Máy chủ trả kèm nếu có; không thì tự hỏi GitHub.
     pub downloads: std::collections::HashMap<String, u64>,
 }
 
@@ -407,18 +407,59 @@ pub fn sample_id(url: &str) -> &str {
     url.rsplit('/').next().unwrap_or_default().trim_end_matches(".mp4")
 }
 
+fn downloads_file() -> PathBuf {
+    paths::data_dir().join("downloads.json")
+}
+
+/// Download counts from the last successful fetch (kept for when GitHub is rate-limited/offline).
+pub fn load_downloads() -> std::collections::HashMap<String, u64> {
+    std::fs::read(downloads_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_downloads(d: &std::collections::HashMap<String, u64>) {
+    let _ = std::fs::create_dir_all(paths::data_dir());
+    let _ = std::fs::write(downloads_file(), serde_json::to_vec(d).unwrap_or_default());
+}
+
+fn parse_downloads(r: &serde_json::Value) -> std::collections::HashMap<String, u64> {
+    let mut out = std::collections::HashMap::new();
+    for a in r["assets"].as_array().into_iter().flatten() {
+        if let (Some(id), Some(n)) = (a["name"].as_str().and_then(|s| s.strip_suffix(".mp4")), a["download_count"].as_u64()) {
+            out.insert(id.to_owned(), n);
+        }
+    }
+    out
+}
+
+/// Query the GitHub API. With a user token the limit is 5000/h instead of 60/h shared per IP.
+fn fetch_downloads(token: Option<&str>) -> Result<std::collections::HashMap<String, u64>, String> {
+    const URL: &str = "https://api.github.com/repos/HordSky/sky-wallpaper/releases/tags/samples";
+    let data = curl_get(URL, token)?;
+    let r: serde_json::Value = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
+    Ok(parse_downloads(&r))
+}
+
 pub fn stats() -> Stats {
     let token = if has_token() { valid_token().ok() } else { None };
     let mut out: Stats = inbox_value(serde_json::json!({ "action": "stats", "github_token": token }))
         .ok()
         .and_then(|v| serde_json::from_value(v).ok())
         .unwrap_or_default();
-    if let Ok(r) = json_get::<serde_json::Value>("https://api.github.com/repos/HordSky/sky-wallpaper/releases/tags/samples") {
-        for a in r["assets"].as_array().into_iter().flatten() {
-            if let (Some(id), Some(n)) = (a["name"].as_str().and_then(|s| s.strip_suffix(".mp4")), a["download_count"].as_u64()) {
-                out.downloads.insert(id.to_owned(), n);
-            }
+    // Prefer counts returned by the inbox server (Apps Script uses its own token, avoiding the
+    // unauthenticated 60/h per-IP limit); then the user token; finally anonymous + last cached.
+    if out.downloads.is_empty() {
+        let fetched = match token.as_deref() {
+            Some(t) => fetch_downloads(Some(t)).or_else(|_| fetch_downloads(None)),
+            None => fetch_downloads(None),
+        };
+        if let Some(d) = fetched.ok().filter(|d| !d.is_empty()) {
+            out.downloads = d;
         }
+    }
+    if out.downloads.is_empty() {
+        out.downloads = load_downloads();
+    } else {
+        save_downloads(&out.downloads);
     }
     out
 }

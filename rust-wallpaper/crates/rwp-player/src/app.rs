@@ -40,8 +40,15 @@ pub enum Event {
     TrayMenu(POINT),
     TaskbarCreated,
     DisplayChanged,
+    /// Có thay đổi foreground / cửa sổ / nguồn điện: kiểm tra lại trạng thái pause ngay.
+    Recheck,
     /// Đã bấm một phím tắt đổi hình nền (id `HK_NEXT` hoặc `HK_PREV`).
     Hotkey(i32),
+}
+
+/// Tín hiệu từ WinEvent hook (pause tức thì theo sự kiện, không chờ poll 400 ms).
+pub fn request_recheck() {
+    push_event(Event::Recheck);
 }
 
 static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -75,6 +82,11 @@ pub unsafe extern "system" fn main_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM,
         WM_HOTKEY => {
             push_event(Event::Hotkey(wparam.0 as i32));
             LRESULT(0)
+        }
+        // Cắm/rút sạc hoặc chuẩn bị ngủ: kiểm tra lại pause ngay (không đợi poll 400 ms).
+        WM_POWERBROADCAST => {
+            push_event(Event::Recheck);
+            LRESULT(1)
         }
         WM_APP_IPC => LRESULT(0),
         WM_DESTROY => {
@@ -198,13 +210,12 @@ pub struct App {
     gfx: Option<Gfx>,
     state: PlayerState,
     manual_pause: bool,
-    elapsed_100ns: i64,
-    last_tick: i64,
+    /// Playhead tất định: vị trí phát + mốc neo, không cộng dồn theo lúc timer kêu.
+    playhead: pacing::Playhead,
     last_frame: Option<u32>,
     /// Đã thu gọn RAM ngay sau khi phát xong vòng đầu tiên của hình nền hiện tại chưa.
     first_loop_trimmed: bool,
-    /// Mốc gốc của lưới thời gian; các khe là `origin + n × chu kỳ`.
-    origin: i64,
+    /// Thời điểm QPC của lần tick kế tiếp.
     next_deadline: i64,
     next_watch: i64,
     next_trim: i64,
@@ -215,6 +226,8 @@ pub struct App {
     use_dcomp: bool,
     own_pid: u32,
     metrics: Option<Metrics>,
+    /// WinEvent hook (foreground/minimize/move-size) — gỡ tự động khi App bị hủy.
+    _hooks: watch::Hooks,
 }
 
 fn dcomp_disabled() -> bool {
@@ -260,11 +273,9 @@ impl App {
             gfx: None,
             state: PlayerState::Idle,
             manual_pause: false,
-            elapsed_100ns: 0,
-            last_tick: now,
+            playhead: pacing::Playhead::new(now),
             last_frame: None,
             first_loop_trimmed: false,
-            origin: now,
             next_deadline: now,
             next_watch: now,
             next_trim: now + ms_to_qpc(30_000),
@@ -278,6 +289,7 @@ impl App {
                 m.prime();
                 m
             }),
+            _hooks: watch::Hooks::install(),
         }
     }
 
@@ -320,9 +332,9 @@ impl App {
                 if self.has_surface() {
                     self.state = PlayerState::Playing;
                     self.last_error = None;
-                    log("Trạng thái: tiếp tục phát (từ khung đang giữ)");
+                    log("Trạng thái: tiếp tục phát (khung kế tiếp, không lặp/nhảy khung)");
                     set_efficiency_mode(self.settings.fps <= 60);
-                    self.reset_clock();
+                    self.resume_clock(now);
                     return;
                 }
                 if now < self.retry_at {
@@ -362,7 +374,16 @@ impl App {
                     self.stop_surface();
                     log(&format!("Trạng thái: {other:?} (đã nhả GPU + file handle)"));
                 } else {
-                    // HardPause / ManualPause: giữ nguyên khung hình hiện tại trên desktop,
+                    // Sắp rời trạng thái Playing (HardPause / ManualPause): đóng băng playhead
+                    // đúng tại ranh giới đầu khung `shown + 1` — khi tiếp tục sẽ phát tiếp đúng
+                    // khung đó, không lặp lại khung đang giữ và không nhảy khung.
+                    if self.state == PlayerState::Playing {
+                        if let Some(info) = self.info {
+                            let shown = self.last_frame.unwrap_or_else(|| self.frame_index(now));
+                            self.playhead.freeze_after(shown, info.frame_count);
+                        }
+                    }
+                    // Giữ nguyên khung hình hiện tại trên desktop,
                     // dừng vòng vẽ để CPU về ~0% và tiếp tục ngay khi hết tạm dừng.
                     log(&format!("Trạng thái: {other:?} (giữ khung hình hiện tại)"));
                 }
@@ -374,12 +395,36 @@ impl App {
         self.reset_clock();
     }
 
+    /// Neo lại playhead tại `now` (không đổi vị trí) và hẹn lần tick kế tiếp:
+    /// đang phát → đúng khe hiển thị kế tiếp; đang dừng → 400 ms/lần để theo dõi trạng thái.
     fn reset_clock(&mut self) {
         let now = qpc_now();
-        self.last_tick = now;
-        self.origin = now;
-        self.next_deadline = now + self.interval_qpc();
-        self.rearm();
+        self.playhead.reanchor(now);
+        self.next_deadline = self.next_deadline_after(now);
+        self.rearm_at(now);
+    }
+
+    /// Tiếp tục phát: playhead đang đứng đúng ở ranh giới khung kế tiếp; đánh thức vòng lặp
+    /// ngay lập tức để hiện khung đó rồi mới chạy theo khe 1/fps.
+    fn resume_clock(&mut self, now: i64) {
+        self.playhead.reanchor(now);
+        self.next_deadline = now;
+        self.rearm_at(now);
+    }
+
+    /// FPS hiển thị thực tế (không vượt quá FPS của file).
+    fn play_fps(&self) -> u32 {
+        let file = self.info.map(|i| i.fps).unwrap_or(1).max(1);
+        self.settings.fps.min(file).max(1)
+    }
+
+    fn next_deadline_after(&self, now: i64) -> i64 {
+        match (self.state, self.info) {
+            (PlayerState::Playing, Some(i)) => {
+                self.playhead.next_tick(now, qpc_freq(), i.fps, self.play_fps())
+            }
+            _ => now + ms_to_qpc(400),
+        }
     }
 
     /// Nhả toàn bộ tài nguyên GPU + file handle và ẩn các cửa sổ nền.
@@ -473,7 +518,14 @@ impl App {
         self.gfx = Some(gfx);
         self.last_frame = None;
         self.first_loop_trimmed = false;
-        self.render_current().map_err(|e| match e {
+        // Bắt đầu phát (chưa có bề mặt) luôn từ khung 0 tại thời điểm này: playhead có thể
+        // đã trôi từ lúc nạp file (vd. đang HardPause vì Studio maximized / app fullscreen),
+        // lấy frame_index(now) sẽ ra khung giữa video và buộc decoder giải mã bù hàng nghìn
+        // khung → màn hình đứng (lỗi "áp dụng nhưng không lên màn" của bản 1.2.4).
+        let now = qpc_now();
+        self.playhead.reset(now);
+        let idx = self.frame_index(now);
+        self.render_current(idx).map_err(|e| match e {
             GfxError::DeviceLost => "thiết bị đồ họa bị mất".to_string(),
             GfxError::Other(s) => s,
         })?;
@@ -497,7 +549,10 @@ impl App {
         let (targets, layout) = self.ensure_windows(self.settings.sync_all_monitors)?;
         let mut vg = VideoGfx::new(cw, ch, is_hevc)?;
         // Đúng thứ tự đã kiểm chứng ở rwp-dxvatest: giải mã khung đầu, rồi mới tạo swapchain và hiện.
-        let idx = self.frame_index();
+        // Luôn bắt đầu từ khung 0 (playhead neo lại tại đây), không lấy khung trôi từ lúc nạp file.
+        let now = qpc_now();
+        self.playhead.reset(now);
+        let idx = self.frame_index(now);
         let surface = vg.advance(self.video.as_mut().unwrap(), idx)?;
         vg.bind_many(&targets, vw, vh)?;
         log(&format!(
@@ -521,9 +576,9 @@ impl App {
         Ok(())
     }
 
-    fn frame_index(&self) -> u32 {
+    fn frame_index(&self, now: i64) -> u32 {
         let i = self.info.unwrap_or(Info { fps: 1, frame_count: 0, codec: "" });
-        pacing::frame_index(self.elapsed_100ns, i.fps, i.frame_count, !measure::options().old_pacing)
+        self.playhead.frame_index(now, qpc_freq(), i.fps, i.frame_count)
     }
 
     /// Giải mã (nếu cần) và hiện khung `idx` của hình nền v2.
@@ -553,8 +608,7 @@ impl App {
         Ok(())
     }
 
-    fn render_current(&mut self) -> Result<(), GfxError> {
-        let idx = self.frame_index();
+    fn render_current(&mut self, idx: u32) -> Result<(), GfxError> {
         if self.vgfx.is_some() {
             return self.render_v2(idx);
         }
@@ -589,14 +643,6 @@ impl App {
                 qpc_freq() / fps
             }
             _ => ms_to_qpc(400),
-        }
-    }
-
-    /// Chu kỳ dưới dạng phân số giây `(num, den)`: 1/fps khi phát, 400 ms khi không phát.
-    fn interval_ratio(&self) -> (i64, i64) {
-        match (self.state, self.info) {
-            (PlayerState::Playing, Some(r)) => (1, self.settings.fps.min(r.fps).max(1) as i64),
-            _ => (2, 5),
         }
     }
 
@@ -635,15 +681,15 @@ impl App {
         }
 
         if self.state == PlayerState::Playing && self.has_surface() {
-            let dt = (now - self.last_tick).clamp(0, ms_to_qpc(1000));
-            self.elapsed_100ns += qpc_to_100ns(dt);
-            self.last_tick = now;
-            if Some(self.frame_index()) == self.last_frame {
+            // Khung đích tính trực tiếp từ playhead tại thời điểm `now` (làm tròn xuống):
+            // timer kêu trễ bao nhiêu cũng không làm lệch/sai khung, chỉ có thể hiện trễ.
+            let idx = self.frame_index(now);
+            if Some(idx) == self.last_frame {
                 if let Some(m) = self.metrics.as_mut() {
                     m.same_frame();
                 }
             } else {
-                match self.render_current() {
+                match self.render_current(idx) {
                     Ok(()) => {}
                     Err(GfxError::DeviceLost) => {
                         log("Thiết bị đồ họa bị mất/reset: khởi tạo lại");
@@ -659,8 +705,6 @@ impl App {
                     }
                 }
             }
-        } else {
-            self.last_tick = now;
         }
 
         if now >= self.next_trim {
@@ -677,10 +721,9 @@ impl App {
                 self.next_deadline = now + interval;
             }
         } else {
-            // Khe kế tiếp trên lưới neo vào `origin`: không trôi, và nếu xử lý lố một chu kỳ
-            // thì bỏ khe đã lỡ thay vì kéo dài thêm cả một chu kỳ.
-            let (num, den) = self.interval_ratio();
-            self.next_deadline = pacing::next_slot_after(self.origin, after, qpc_freq(), num, den);
+            // Khe kế tiếp là ranh giới hiển thị kế tiếp tính từ playhead và mốc neo `origin`:
+            // không trôi, không phụ thuộc jitter của timer, không cộng dồn sai số.
+            self.next_deadline = self.next_deadline_after(after);
         }
         self.rearm_at(after);
         measure::record(call::TICK, tick_stamp);
@@ -747,11 +790,15 @@ impl App {
                             _ => 0,
                         };
                         if dir != 0 {
-                            if !open_switcher(dir) {
+                            // Đang có game/ứng dụng fullscreen: đổi thẳng, KHÔNG mở lớp phủ
+                            // topmost (lớp phủ cướp foreground dễ làm game rớt khỏi chế độ
+                            // toàn màn hình thành cửa sổ nhỏ, nền động lộ ra xung quanh).
+                            if watch::foreground_fullscreen(self.own_pid) || !open_switcher(dir) {
                                 self.cycle_wallpaper(dir);
                             }
                         }
                     }
+                    Event::Recheck => self.sync_state(),
                     Event::DisplayChanged => {
                         log("Độ phân giải/màn hình thay đổi: khởi tạo lại bề mặt");
                         if self.has_surface() {
@@ -871,7 +918,7 @@ impl App {
         self.video = video;
         self.info = Some(info);
         self.wallpaper = Some(path.to_path_buf());
-        self.elapsed_100ns = 0;
+        self.playhead.reset(qpc_now());
         self.manual_pause = false;
         self.state = PlayerState::Idle;
         self.failures = 0;
@@ -891,7 +938,7 @@ impl App {
         self.wallpaper = None;
         self.info = None;
         self.state = PlayerState::Idle;
-        self.elapsed_100ns = 0;
+        self.playhead.reset(qpc_now());
         log("Đã dừng và nhả hình nền (StopAndUnload)");
         trim_memory();
         self.reset_clock();
@@ -957,10 +1004,20 @@ fn ipc_pop() -> Option<(IpcCommand, crate::ipc_server::Reply)> {
 
 /// Mở overlay 3D (tiến trình Studio riêng). `false` = không mở được, dùng cách đổi thẳng.
 fn open_switcher(dir: i32) -> bool {
-    static CHILD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+    // Lớp phủ là cửa sổ topmost duy nhất của bộ app: không bao giờ để nó sống quá lâu
+    // (kẹt trên màn hình vì không giành được foreground) — quá hạn thì đóng cưỡng bức.
+    const MAX_OVERLAY: std::time::Duration = std::time::Duration::from_secs(20);
+    static CHILD: Mutex<Option<(std::process::Child, std::time::Instant)>> = Mutex::new(None);
     let Ok(mut child) = CHILD.lock() else { return false };
-    if child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None))) {
-        return true; // overlay đang mở
+    if let Some((c, started)) = child.as_mut() {
+        if matches!(c.try_wait(), Ok(None)) {
+            if started.elapsed() < MAX_OVERLAY {
+                return true; // overlay đang mở
+            }
+            let _ = c.kill();
+            let _ = c.wait();
+            log("Overlay đổi nền chạy quá lâu: đã đóng cưỡng bức");
+        }
     }
     let Ok(exe) = std::env::current_exe() else { return false };
     let studio = exe.with_file_name("rwp-switcher.exe");
@@ -969,7 +1026,7 @@ fn open_switcher(dir: i32) -> bool {
             unsafe {
                 let _ = AllowSetForegroundWindow(c.id());
             }
-            *child = Some(c);
+            *child = Some((c, std::time::Instant::now()));
             true
         }
         Err(e) => {
