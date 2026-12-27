@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "stormlight-over-fields-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c32e6af0.mp4",
+      "sha256": "3d26dba1aec86b257af1556083759f695d3ad87e3411560774e20b24036b2d1f",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "nguhuudoanf-tech",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c32e6af0.jpg"
+    },
+    {
       "name": "witch-above-the-dusk-city-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/9987f08e.mp4",
       "sha256": "f01de77c71f477252098987fbbfed50a743bc400fb9b2087ddd54f4dcdae8348",
