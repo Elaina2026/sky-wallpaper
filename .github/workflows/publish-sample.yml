@@ -1,0 +1,199 @@
+name: Publish Community Sample
+
+on:
+  workflow_dispatch:
+    inputs:
+      sub_id:
+        description: '8-hex submission ID'
+        required: true
+        type: string
+      name:
+        description: 'Display name of the video'
+        required: true
+        type: string
+      login:
+        description: 'GitHub login of the uploader'
+        required: true
+        type: string
+      issue:
+        description: 'GitHub Issue number to close after publish'
+        required: true
+        type: string
+      file_id:
+        description: 'Google Drive file ID for the MP4 video'
+        required: true
+        type: string
+      thumb_id:
+        description: 'Optional Google Drive file ID for the JPG thumbnail'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: publish-sample
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SUB_ID: ${{ inputs.sub_id }}
+      VIDEO_NAME: ${{ inputs.name }}
+      AUTHOR_LOGIN: ${{ inputs.login }}
+      ISSUE_NUM: ${{ inputs.issue }}
+      FILE_ID: ${{ inputs.file_id }}
+      THUMB_ID: ${{ inputs.thumb_id }}
+      REPO: ${{ github.repository }}
+
+    steps:
+      - name: Validate inputs
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          sub_id = os.environ["SUB_ID"]
+          issue = os.environ["ISSUE_NUM"]
+          file_id = os.environ["FILE_ID"]
+          thumb_id = os.environ["THUMB_ID"]
+          if not re.fullmatch(r"[0-9a-f]{8}", sub_id):
+              sys.exit(f"Invalid sub_id: {sub_id}")
+          if not re.fullmatch(r"[0-9]+", issue):
+              sys.exit(f"Invalid issue number: {issue}")
+          if not re.fullmatch(r"[A-Za-z0-9_-]{10,120}", file_id):
+              sys.exit(f"Invalid file_id: {file_id}")
+          if thumb_id and not re.fullmatch(r"[A-Za-z0-9_-]{10,120}", thumb_id):
+              sys.exit(f"Invalid thumb_id: {thumb_id}")
+          print("Inputs valid.")
+          PY
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download video and thumbnail from Google Drive
+        run: |
+          mkdir -p /tmp/sample
+          VIDEO_PATH="/tmp/sample/${SUB_ID}.mp4"
+          curl -fSL --retry 3 --retry-delay 2 \
+            "https://drive.usercontent.google.com/download?id=${FILE_ID}&export=download&confirm=t" \
+            -o "$VIDEO_PATH"
+
+          python3 - <<'PY'
+          import os, sys
+          path = f"/tmp/sample/{os.environ['SUB_ID']}.mp4"
+          size = os.path.getsize(path)
+          with open(path, "rb") as f:
+              head = f.read(32)
+          print(f"Downloaded video: {size} bytes, head={head[:16]!r}")
+          if size < 1024 or b"ftyp" not in head:
+              sys.exit("Downloaded file is not a valid MP4 (check Drive sharing link or confirm page).")
+          PY
+
+          if [ -n "$THUMB_ID" ]; then
+            THUMB_PATH="/tmp/sample/${SUB_ID}.jpg"
+            curl -fSL --retry 3 --retry-delay 2 \
+              "https://drive.usercontent.google.com/download?id=${THUMB_ID}&export=download&confirm=t" \
+              -o "$THUMB_PATH"
+            python3 - <<'PY'
+            import os, sys
+            path = f"/tmp/sample/{os.environ['SUB_ID']}.jpg"
+            size = os.path.getsize(path)
+            with open(path, "rb") as f:
+                magic = f.read(3)
+            print(f"Downloaded thumb: {size} bytes, magic={magic!r}")
+            if size < 100 or magic[:2] != b"\xff\xd8":
+                print("Warning: thumbnail is not a valid JPEG, skipping upload.")
+                os.remove(path)
+            PY
+          fi
+
+      - name: Upload assets to samples release
+        run: |
+          if ! gh release view samples --repo "$REPO" >/dev/null 2>&1; then
+            gh release create samples \
+              --repo "$REPO" \
+              --title "Community Samples" \
+              --notes "Community-submitted and approved wallpapers." \
+              --prerelease \
+              --latest=false
+          fi
+
+          VIDEO_PATH="/tmp/sample/${SUB_ID}.mp4"
+          THUMB_PATH="/tmp/sample/${SUB_ID}.jpg"
+          SHA256="$(sha256sum "$VIDEO_PATH" | awk '{print $1}')"
+          echo "VIDEO_SHA256=$SHA256" >> "$GITHUB_ENV"
+
+          gh release upload samples "$VIDEO_PATH" --repo "$REPO" --clobber
+          if [ -f "$THUMB_PATH" ]; then
+            gh release upload samples "$THUMB_PATH" --repo "$REPO" --clobber
+            echo "HAS_THUMB=1" >> "$GITHUB_ENV"
+          else
+            echo "HAS_THUMB=0" >> "$GITHUB_ENV"
+          fi
+
+      - name: Update samples.json and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+
+            node - <<'JS'
+            const fs = require('fs');
+            const repo = process.env.REPO;
+            const subId = process.env.SUB_ID;
+            const name = process.env.VIDEO_NAME;
+            const author = process.env.AUTHOR_LOGIN;
+            const sha256 = process.env.VIDEO_SHA256;
+            const hasThumb = process.env.HAS_THUMB === '1';
+
+            const url = `https://github.com/${repo}/releases/download/samples/${subId}.mp4`;
+            const thumb = hasThumb
+              ? `https://github.com/${repo}/releases/download/samples/${subId}.jpg`
+              : '';
+
+            let data = { samples: [] };
+            if (fs.existsSync('samples.json')) {
+              data = JSON.parse(fs.readFileSync('samples.json', 'utf8'));
+            }
+            if (!Array.isArray(data.samples)) data.samples = [];
+            data.samples = data.samples.filter(s => s.url !== url);
+            data.samples.unshift({
+              name,
+              url,
+              sha256,
+              license: 'Người đăng chịu trách nhiệm',
+              author,
+              thumb,
+            });
+            fs.writeFileSync('samples.json', JSON.stringify(data, null, 2) + '\n', 'utf8');
+            JS
+
+            git add samples.json
+            git commit -m "Add sample: ${VIDEO_NAME} (@${AUTHOR_LOGIN})"
+            if git push origin main; then
+              echo "Pushed samples.json on attempt $attempt"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Failed to push samples.json after 3 attempts" >&2
+          exit 1
+
+      - name: Close submission issue
+        run: |
+          gh issue close "$ISSUE_NUM" --repo "$REPO" --reason completed
+
+      - name: Report failure on issue
+        if: failure()
+        run: |
+          gh issue comment "$ISSUE_NUM" --repo "$REPO" \
+            --body "Automatic publishing failed in GitHub Actions (${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}). Drive file was kept for retry." || true
