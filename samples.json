@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "0706-1-",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a5326577.mp4",
+      "sha256": "a9cff21e666d9e43c1fd141ee08406fd96d0b5a807b206bd657efb4cb1aed36c",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "uddinmdsatab-cmd",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a5326577.jpg"
+    },
+    {
       "name": "Dark",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f5965e19.mp4",
       "sha256": "7ec003541bd844813f43076e4315e5b7399c68edabb6db40adb981831c9df32d",
