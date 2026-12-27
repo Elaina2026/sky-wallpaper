@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Cat eating a chips through the windows 7 wallpaper",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/097951aa.mp4",
+      "sha256": "4329e36f10ffc006c4e2bf011f929d63ddf93ac04cd50ef49363f2a8b55ff7de",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "uddinmdsatab-cmd",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/097951aa.jpg"
+    },
+    {
       "name": "0706-1-",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a5326577.mp4",
       "sha256": "a9cff21e666d9e43c1fd141ee08406fd96d0b5a807b206bd657efb4cb1aed36c",
