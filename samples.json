@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Dark",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f5965e19.mp4",
+      "sha256": "7ec003541bd844813f43076e4315e5b7399c68edabb6db40adb981831c9df32d",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "uddinmdsatab-cmd",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f5965e19.jpg"
+    },
+    {
       "name": "Miku Sleep Under Night Starry River",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/83ebca32.mp4",
       "sha256": "3647b265b337351db0621699646e8d4f90f4e43659023de628d7aaf01b1954dc",
