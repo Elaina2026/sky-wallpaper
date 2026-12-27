@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Dyadia Mystic Rites 3840x1772 Live Wallpaper",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/84a3f7b5.mp4",
+      "sha256": "21d7a502cd03ef9c49687f1c7aa291d65baebe9bb54fce8076ddca403c8012d6",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "ViolaPeracia",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/84a3f7b5.jpg"
+    },
+    {
       "name": "Cat eating a chips through the windows 7 wallpaper",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/097951aa.mp4",
       "sha256": "4329e36f10ffc006c4e2bf011f929d63ddf93ac04cd50ef49363f2a8b55ff7de",
