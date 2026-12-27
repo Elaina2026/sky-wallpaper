@@ -33,13 +33,15 @@ permissions:
   contents: write
   issues: write
 
-concurrency:
-  group: publish-sample
-  cancel-in-progress: false
-
 jobs:
   publish:
     runs-on: ubuntu-latest
+    # Chỉ gộp các lần chạy của CÙNG một bài gửi; khác bài thì chạy song song.
+    # (Trước đây gộp chung cả workflow nên khi duyệt nhiều video liên tiếp, GitHub chỉ giữ
+    #  1 lần chạy + 1 lần chờ và tự hủy các lần còn lại — đó là lý do nhiều run bị cancelled.)
+    concurrency:
+      group: publish-sample-${{ inputs.sub_id }}
+      cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       SUB_ID: ${{ inputs.sub_id }}
@@ -100,17 +102,19 @@ jobs:
             curl -fSL --retry 3 --retry-delay 2 \
               "https://drive.usercontent.google.com/download?id=${THUMB_ID}&export=download&confirm=t" \
               -o "$THUMB_PATH"
+            # LƯU Ý: dòng kết thúc heredoc (`PY`) phải đứng đầu dòng sau khi YAML cắt thụt lề,
+            # nếu thụt vào trong khối `if` thì bash không nhận ra và báo syntax error (exit 2).
             python3 - <<'PY'
-            import os, sys
-            path = f"/tmp/sample/{os.environ['SUB_ID']}.jpg"
-            size = os.path.getsize(path)
-            with open(path, "rb") as f:
-                magic = f.read(3)
-            print(f"Downloaded thumb: {size} bytes, magic={magic!r}")
-            if size < 100 or magic[:2] != b"\xff\xd8":
-                print("Warning: thumbnail is not a valid JPEG, skipping upload.")
-                os.remove(path)
-            PY
+          import os, sys
+          path = f"/tmp/sample/{os.environ['SUB_ID']}.jpg"
+          size = os.path.getsize(path)
+          with open(path, "rb") as f:
+              magic = f.read(3)
+          print(f"Downloaded thumb: {size} bytes, magic={magic!r}")
+          if size < 100 or magic[:2] != b"\xff\xd8":
+              print("Warning: thumbnail is not a valid JPEG, skipping upload.")
+              os.remove(path)
+          PY
           fi
 
       - name: Upload assets to samples release
@@ -142,50 +146,49 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for attempt in 1 2 3; do
+          for attempt in 1 2 3 4 6 8; do
+            sleep $((attempt - 1))
             git fetch origin main
             git reset --hard origin/main
 
+            # LƯU Ý: thân và dòng kết thúc heredoc (`JS`) phải đứng đầu dòng sau khi YAML cắt
+            # thụt lề; thụt vào trong khối `for` sẽ làm bash báo syntax error (exit 2).
             node - <<'JS'
-            const fs = require('fs');
-            const repo = process.env.REPO;
-            const subId = process.env.SUB_ID;
-            const name = process.env.VIDEO_NAME;
-            const author = process.env.AUTHOR_LOGIN;
-            const sha256 = process.env.VIDEO_SHA256;
-            const hasThumb = process.env.HAS_THUMB === '1';
+          const fs = require('fs');
+          const repo = process.env.REPO;
+          const subId = process.env.SUB_ID;
+          const name = process.env.VIDEO_NAME;
+          const author = process.env.AUTHOR_LOGIN;
+          const sha256 = process.env.VIDEO_SHA256;
+          const hasThumb = process.env.HAS_THUMB === '1';
 
-            const url = `https://github.com/${repo}/releases/download/samples/${subId}.mp4`;
-            const thumb = hasThumb
-              ? `https://github.com/${repo}/releases/download/samples/${subId}.jpg`
-              : '';
+          const url = `https://github.com/${repo}/releases/download/samples/${subId}.mp4`;
+          const thumb = hasThumb
+            ? `https://github.com/${repo}/releases/download/samples/${subId}.jpg`
+            : '';
 
-            let data = { samples: [] };
-            if (fs.existsSync('samples.json')) {
-              data = JSON.parse(fs.readFileSync('samples.json', 'utf8'));
-            }
-            if (!Array.isArray(data.samples)) data.samples = [];
-            data.samples = data.samples.filter(s => s.url !== url);
-            data.samples.unshift({
-              name,
-              url,
-              sha256,
-              license: 'Người đăng chịu trách nhiệm',
-              author,
-              thumb,
-            });
-            fs.writeFileSync('samples.json', JSON.stringify(data, null, 2) + '\n', 'utf8');
-            JS
+          let data = { samples: [] };
+          if (fs.existsSync('samples.json')) {
+            data = JSON.parse(fs.readFileSync('samples.json', 'utf8'));
+          }
+          if (!Array.isArray(data.samples)) data.samples = [];
+          data.samples = data.samples.filter(s => s.url !== url);
+          data.samples.unshift({
+            name,
+            url,
+            sha256,
+            license: 'Người đăng chịu trách nhiệm',
+            author,
+            thumb,
+          });
+          fs.writeFileSync('samples.json', JSON.stringify(data, null, 2) + '\n', 'utf8');
+          JS
 
             git add samples.json
             git commit -m "Add sample: ${VIDEO_NAME} (@${AUTHOR_LOGIN})"
-            if git push origin main; then
-              echo "Pushed samples.json on attempt $attempt"
-              exit 0
-            fi
-            sleep 2
+            git push origin main && { echo "Pushed samples.json on attempt $attempt"; exit 0; }
           done
-          echo "Failed to push samples.json after 3 attempts" >&2
+          echo "Failed to push samples.json after retries" >&2
           exit 1
 
       - name: Close submission issue
