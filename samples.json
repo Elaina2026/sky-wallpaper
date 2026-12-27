@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "BMW M5",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/50d2200c.mp4",
+      "sha256": "7894c8b5f8e1876c020277125516d50319498d29c215a7aa3173baac090f15ca",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "sha5-mmai",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/50d2200c.jpg"
+    },
+    {
       "name": "silent-katana-forest-samurai-live-wallpaper-wallsflow-com",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/60ff6a33.mp4",
       "sha256": "992f0dd210de5142c0e58aef24274b5a27fd72f573e7981096cfefc06a8ea9df",
