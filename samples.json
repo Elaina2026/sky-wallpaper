@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Li Xin Pride and Justice 4K Live Wallpaper",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/97a4ba7a.mp4",
+      "sha256": "a2afa6c99c1205b1be3ba6c894756e0a42d1ae04a140ad8f3a2dab09fb88c9a8",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "ViolaPeracia",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/97a4ba7a.jpg"
+    },
+    {
       "name": "Dyadia Mystic Rites 3840x1772 Live Wallpaper",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/84a3f7b5.mp4",
       "sha256": "21d7a502cd03ef9c49687f1c7aa291d65baebe9bb54fce8076ddca403c8012d6",
