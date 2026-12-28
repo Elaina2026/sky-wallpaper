@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "peaceful-lakeside-bench-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a2e9d781.mp4",
+      "sha256": "4367de264b72d2debd9228b44b11b4c8ec38537c31797bbd2d05bef86f53c8fe",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "congduc4100-cell",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a2e9d781.jpg"
+    },
+    {
       "name": "elaina-cozy-morning-wandering-witch-1920x1080",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/3d9a5035.mp4",
       "sha256": "b03940f517b955feb367c2f4f570b61e70e7474af2aba4744e843696d43fea1f",
