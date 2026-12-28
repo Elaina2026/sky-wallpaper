@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Remielle Ocean Breeze Live Wallpaper",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/bfdf2eea.mp4",
+      "sha256": "3b5c445fac27689cb703ef399e9a4aee000d017df60b40f16c623760668e17d8",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "duongthientruong16042011-ai",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/bfdf2eea.jpg"
+    },
+    {
       "name": "Dyadia Mystic Rites 4k Live Wallpaper",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/e299dc30.mp4",
       "sha256": "21d7a502cd03ef9c49687f1c7aa291d65baebe9bb54fce8076ddca403c8012d6",
