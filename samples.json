@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "openai-to-codex-4k",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c258ce98.mp4",
+      "sha256": "cbac0260b93c1085ad3e21b1399600ca4e8c6146a8ab0b3766792147a8d8131b",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "dtDuy110",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c258ce98.jpg"
+    },
+    {
       "name": "girl-seaside-1920x1080",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f76ca6f5.mp4",
       "sha256": "fe088e5512a02a992ac4b3d870e404806adf0db723cf31bda02c732b04e536b5",
