@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "si-water-lilies-rain-arknights-endfield",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f073c600.mp4",
+      "sha256": "06d4983c9dbae0e9a2dacc9f1f3f07d7fbffe47fde54f2cf122a908896eaaa94",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "ql3126gg-dev",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f073c600.jpg"
+    },
+    {
       "name": "openai-to-codex-4k",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c258ce98.mp4",
       "sha256": "cbac0260b93c1085ad3e21b1399600ca4e8c6146a8ab0b3766792147a8d8131b",
