@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "marin-kitagawa-winter-smile-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/63771243.mp4",
+      "sha256": "0785193990ef8d9b5583ef19b16d290c7ac2777aa68ba7e5271d0135dd4fac22",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "kirito19051982-sys",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/63771243.jpg"
+    },
+    {
       "name": "wallpaper-wallsflow-com",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/468ab896.mp4",
       "sha256": "0d3ad62d3cab2a85fde4d4e871c67d009103221ee06b9eab416c4b63606efac4",
