@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "girl-seaside-1920x1080",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f76ca6f5.mp4",
+      "sha256": "fe088e5512a02a992ac4b3d870e404806adf0db723cf31bda02c732b04e536b5",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "MCTruongVN",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/f76ca6f5.jpg"
+    },
+    {
       "name": "peaceful-lakeside-bench-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a2e9d781.mp4",
       "sha256": "4367de264b72d2debd9228b44b11b4c8ec38537c31797bbd2d05bef86f53c8fe",
