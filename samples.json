@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "midnight-carlotta-wuthering-waves-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a516564a.mp4",
+      "sha256": "f8a3ba945a25178c20e39c6f22156d26ae2459975505e9b8f751da5d8cd00abb",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "linh4747",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a516564a.jpg"
+    },
+    {
       "name": "sunaookami-shiroko-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/23588cef.mp4",
       "sha256": "b74827e1df487866eb8dde3c410c7c031ba2b9ac6ae293019605c493399e36d1",
