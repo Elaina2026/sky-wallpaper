@@ -88,7 +88,7 @@ Notes on that table:
 
 ### Linux (`SkyWallpaper-1.2.4-x86_64.AppImage`)
 - `ffmpeg` (only used during one-time conversion, 0 MB background RAM), `libva` / VA-API GPU drivers, and either a Wayland compositor supporting `zwlr_layer_shell_v1` + `zwp_linux_dmabuf_v1` v3+ (with optional `wp_viewporter` for cover-crop scaling and multi-monitor sync) or an X11 session with VA-API (`vaPutSurface` fallback).
-- Download `SkyWallpaper-1.2.4-x86_64.AppImage` from the `v1.2.4` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.4-x86_64.AppImage && ./SkyWallpaper-1.2.4-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; live GPU feedback welcome).
+- Download `SkyWallpaper-1.2.4-x86_64.AppImage` from the `v1.2.4` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.4-x86_64.AppImage && ./SkyWallpaper-1.2.4-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
 - Run [`linux/install.sh`](linux/install.sh) (`--codecs`) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`. See [`linux/README.md`](linux/README.md).
 
 ## Installation
@@ -184,7 +184,7 @@ Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
 
-**Shipped in 1.2.4:** frame-exact pause/resume with an integer rational playhead (zero drift, no repeated/skipped frame); event-driven pause via WinEvent hooks + power broadcast; friendly `0xC00D5212` codec message; Studio OpenGL init logging (`studio.log`) + error message box; self-healing autostart registry entry; Linux AppImage rebuilt on Ubuntu 22.04 (glibc 2.35) so it starts on older distributions, with the AppImage filename derived from the workspace version and a CI check that no bundled binary requires glibc newer than 2.35.
+**Shipped in 1.2.4:** frame-exact pause/resume with an integer rational playhead (zero drift, no repeated/skipped frame); event-driven pause via WinEvent hooks + power broadcast; friendly `0xC00D5212` codec message; Studio OpenGL init logging (`studio.log`) + error message box; self-healing autostart registry entry; Linux AppImage rebuilt on Ubuntu 22.04 (glibc 2.35) so it starts on older distributions, with the AppImage filename derived from the workspace version, bundled XKB libraries for X11 startup, and a CI check that no bundled binary or library requires glibc newer than 2.35.
 
 **Shipped in 1.2.3:** 3D quick-switcher overlay (`rwp-switcher`) with global hotkeys (`Ctrl+Alt+Right` / `Ctrl+Alt+Left` by default); smoother carousel rendering (cached text masks, scanline trapezoid clipping, dirty-row clearing, center-first thumbnail loading); customizable Studio background and text colors.
 
