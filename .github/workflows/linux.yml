@@ -31,7 +31,9 @@ permissions:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # Oldest still-supported Ubuntu LTS: gives the AppImage a glibc 2.35 baseline,
+    # so it runs on older distributions too (binaries built on ubuntu-latest currently require glibc 2.43).
+    runs-on: ubuntu-22.04
     defaults:
       run:
         working-directory: rust-wallpaper
@@ -69,10 +71,14 @@ jobs:
           ./target/release/rwp-pack
           ls -lh ./target/release/rwp-studio ./target/release/rwp-player ./target/release/rwp-pack
 
-      - name: Build AppImage (SkyWallpaper-1.2.4-x86_64.AppImage)
+      - name: Build AppImage
+        id: appimage
         working-directory: ${{ github.workspace }}
         run: |
-          rm -rf AppDir SkyWallpaper-1.2.4-x86_64.AppImage appimagetool.AppImage
+          VER=$(awk -F'"' '/^version = "/ {print $2; exit}' rust-wallpaper/Cargo.toml)
+          APPIMAGE="SkyWallpaper-${VER}-x86_64.AppImage"
+          echo "name=$APPIMAGE" >> "$GITHUB_OUTPUT"
+          rm -rf AppDir "$APPIMAGE" appimagetool.AppImage
           mkdir -p AppDir/usr/bin AppDir/usr/share/sky-wallpaper AppDir/usr/share/icons/hicolor/256x256/apps
           cp rust-wallpaper/target/release/rwp-studio AppDir/usr/bin/
           cp rust-wallpaper/target/release/rwp-player AppDir/usr/bin/
@@ -92,14 +98,26 @@ jobs:
           chmod +x AppDir/AppRun
           curl -fsSL -o appimagetool.AppImage "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
           chmod +x appimagetool.AppImage
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool.AppImage AppDir SkyWallpaper-1.2.4-x86_64.AppImage
-          ls -lh SkyWallpaper-1.2.4-x86_64.AppImage
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool.AppImage AppDir "$APPIMAGE"
+          ls -lh "$APPIMAGE"
+
+      - name: Verify AppImage glibc baseline (<= 2.35, Ubuntu 22.04)
+        working-directory: ${{ github.workspace }}
+        run: |
+          for bin in AppDir/usr/bin/rwp-studio AppDir/usr/bin/rwp-player AppDir/usr/bin/rwp-pack; do
+            max=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -V | tail -n1)
+            echo "$bin: max required GLIBC_$max"
+            if [ -z "$max" ] || [ "$(printf '%s\n2.35\n' "$max" | sort -V | tail -n1)" != "2.35" ]; then
+              echo "::error::$bin requires GLIBC_$max (newer than the Ubuntu 22.04 baseline 2.35). Keep this job on ubuntu-22.04." >&2
+              exit 1
+            fi
+          done
 
       - name: Upload Linux AppImage artifact
         uses: actions/upload-artifact@v4
         with:
           name: sky-wallpaper-linux-appimage
-          path: SkyWallpaper-1.2.4-x86_64.AppImage
+          path: ${{ steps.appimage.outputs.name }}
           if-no-files-found: error
 
       - name: Upload Linux CI artifact
