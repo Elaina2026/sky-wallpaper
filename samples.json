@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "wallpaper-wallsflow-com",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/468ab896.mp4",
+      "sha256": "0d3ad62d3cab2a85fde4d4e871c67d009103221ee06b9eab416c4b63606efac4",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "Ajhvtk",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/468ab896.jpg"
+    },
+    {
       "name": "midnight-carlotta-wuthering-waves-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a516564a.mp4",
       "sha256": "f8a3ba945a25178c20e39c6f22156d26ae2459975505e9b8f751da5d8cd00abb",
