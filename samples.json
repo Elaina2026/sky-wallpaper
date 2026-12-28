@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "frieren-quiet-ripples-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/4b4c23b0.mp4",
+      "sha256": "590582ee624a6174904fc9bba8f8c9252773a252b8c6145a7408bd84031273dd",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "dohieuXD",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/4b4c23b0.jpg"
+    },
+    {
       "name": "Hatsune Miku Crystal Elegance 4K",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/ce5c85c4.mp4",
       "sha256": "eebc563ad62d395f9ab23eff3fbeddf1f7c4570b3fa2d9a8e809ed50aa5296b7",
