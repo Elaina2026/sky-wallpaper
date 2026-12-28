@@ -4,6 +4,7 @@
  * bitfields always match the installed libva ABI.
  */
 #include <errno.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +20,139 @@
 #include <X11/Xlib.h>
 
 #define RWP_MAX_SURFACES 8
+
+/* VA-API and X11 are loaded on demand with dlopen()/dlsym() instead of being
+ * linked at build time. Linking libva/libva-drm/libva-x11 directly made
+ * rwp-player die inside the dynamic loader on machines without the libva
+ * runtime packages (e.g. minimal desktops and the AppImage catalog test host),
+ * so even an idle daemon could not answer Studio's GetStatus IPC. The daemon
+ * now starts everywhere; VA-API is only required once a wallpaper is played. */
+static void *g_va_core;
+static void *g_va_drm;
+static void *g_va_x11;
+static void *g_x11;
+static char g_va_error[256];
+
+static __typeof__(&vaInitialize) p_vaInitialize;
+static __typeof__(&vaTerminate) p_vaTerminate;
+static __typeof__(&vaCreateConfig) p_vaCreateConfig;
+static __typeof__(&vaDestroyConfig) p_vaDestroyConfig;
+static __typeof__(&vaCreateSurfaces) p_vaCreateSurfaces;
+static __typeof__(&vaDestroySurfaces) p_vaDestroySurfaces;
+static __typeof__(&vaCreateContext) p_vaCreateContext;
+static __typeof__(&vaDestroyContext) p_vaDestroyContext;
+static __typeof__(&vaSyncSurface) p_vaSyncSurface;
+static __typeof__(&vaCreateBuffer) p_vaCreateBuffer;
+static __typeof__(&vaDestroyBuffer) p_vaDestroyBuffer;
+static __typeof__(&vaBeginPicture) p_vaBeginPicture;
+static __typeof__(&vaRenderPicture) p_vaRenderPicture;
+static __typeof__(&vaEndPicture) p_vaEndPicture;
+static __typeof__(&vaExportSurfaceHandle) p_vaExportSurfaceHandle;
+static __typeof__(&vaGetDisplayDRM) p_vaGetDisplayDRM;
+static __typeof__(&vaGetDisplay) p_vaGetDisplay;
+static __typeof__(&vaPutSurface) p_vaPutSurface;
+static Display *(*p_XOpenDisplay)(const char *);
+static int (*p_XCloseDisplay)(Display *);
+static int (*p_XFlush)(Display *);
+
+static void set_va_error(const char *msg) {
+    snprintf(g_va_error, sizeof(g_va_error), "%s", msg);
+}
+
+const char *rwp_va_last_error(void) {
+    return g_va_error[0] ? g_va_error : "VA-API error";
+}
+
+static void *open_first(const char *const *names) {
+    for (int i = 0; names[i]; i++) {
+        void *h = dlopen(names[i], RTLD_LAZY | RTLD_LOCAL);
+        if (h) return h;
+    }
+    return NULL;
+}
+
+static void *find_sym(const char *name) {
+    void *handles[4] = {g_va_x11, g_va_drm, g_va_core, g_x11};
+    for (int i = 0; i < 4; i++) {
+        if (!handles[i]) continue;
+        void *p = dlsym(handles[i], name);
+        if (p) return p;
+    }
+    return NULL;
+}
+
+#define REQUIRE_SYM(fn, ptr) do { \
+    void *sym__ = find_sym(#fn); \
+    if (!sym__) { \
+        snprintf(g_va_error, sizeof(g_va_error), "symbol %s not found in VA-API/X11 libraries", #fn); \
+        return -1; \
+    } \
+    memcpy(&(ptr), &sym__, sizeof(ptr)); \
+} while (0)
+
+#define OPTIONAL_SYM(fn, ptr) do { \
+    void *sym__ = find_sym(#fn); \
+    if (sym__) memcpy(&(ptr), &sym__, sizeof(ptr)); \
+} while (0)
+
+static int load_va_core(void) {
+    static const char *const names[] = {"libva.so.2", "libva.so.1", "libva.so", NULL};
+    if (!g_va_core) g_va_core = open_first(names);
+    if (!g_va_core) {
+        set_va_error("libva.so.2 not found (install libva2)");
+        return -1;
+    }
+    REQUIRE_SYM(vaInitialize, p_vaInitialize);
+    REQUIRE_SYM(vaTerminate, p_vaTerminate);
+    REQUIRE_SYM(vaCreateConfig, p_vaCreateConfig);
+    REQUIRE_SYM(vaDestroyConfig, p_vaDestroyConfig);
+    REQUIRE_SYM(vaCreateSurfaces, p_vaCreateSurfaces);
+    REQUIRE_SYM(vaDestroySurfaces, p_vaDestroySurfaces);
+    REQUIRE_SYM(vaCreateContext, p_vaCreateContext);
+    REQUIRE_SYM(vaDestroyContext, p_vaDestroyContext);
+    REQUIRE_SYM(vaSyncSurface, p_vaSyncSurface);
+    REQUIRE_SYM(vaCreateBuffer, p_vaCreateBuffer);
+    REQUIRE_SYM(vaDestroyBuffer, p_vaDestroyBuffer);
+    REQUIRE_SYM(vaBeginPicture, p_vaBeginPicture);
+    REQUIRE_SYM(vaRenderPicture, p_vaRenderPicture);
+    REQUIRE_SYM(vaEndPicture, p_vaEndPicture);
+    OPTIONAL_SYM(vaExportSurfaceHandle, p_vaExportSurfaceHandle);
+    return 0;
+}
+
+static int load_va_drm(void) {
+    static const char *const names[] = {"libva-drm.so.2", "libva-drm.so.1", "libva-drm.so", NULL};
+    if (load_va_core() != 0) return -1;
+    if (!g_va_drm) g_va_drm = open_first(names);
+    if (!g_va_drm) {
+        set_va_error("libva-drm.so.2 not found (install libva-drm2)");
+        return -1;
+    }
+    REQUIRE_SYM(vaGetDisplayDRM, p_vaGetDisplayDRM);
+    return 0;
+}
+
+static int load_va_x11(void) {
+    static const char *const x11_names[] = {"libX11.so.6", "libX11.so", NULL};
+    static const char *const va_x11_names[] = {"libva-x11.so.2", "libva-x11.so.1", "libva-x11.so", NULL};
+    if (load_va_core() != 0) return -1;
+    if (!g_x11) g_x11 = open_first(x11_names);
+    if (!g_x11) {
+        set_va_error("libX11.so.6 not found");
+        return -1;
+    }
+    REQUIRE_SYM(XOpenDisplay, p_XOpenDisplay);
+    REQUIRE_SYM(XCloseDisplay, p_XCloseDisplay);
+    REQUIRE_SYM(XFlush, p_XFlush);
+    if (!g_va_x11) g_va_x11 = open_first(va_x11_names);
+    if (!g_va_x11) {
+        set_va_error("libva-x11.so.2 not found (install libva-x11-2)");
+        return -1;
+    }
+    REQUIRE_SYM(vaGetDisplay, p_vaGetDisplay);
+    REQUIRE_SYM(vaPutSurface, p_vaPutSurface);
+    return 0;
+}
 
 typedef struct {
     int drm_fd;
@@ -152,28 +286,30 @@ void rwp_va_close(RwpVa *va) {
     if (!va) return;
     if (va->dpy) {
         if (va->ctx != VA_INVALID_ID) {
-            vaDestroyContext(va->dpy, va->ctx);
+            p_vaDestroyContext(va->dpy, va->ctx);
         }
         if (va->num_surfaces > 0) {
-            vaDestroySurfaces(va->dpy, va->surfaces, (int)va->num_surfaces);
+            p_vaDestroySurfaces(va->dpy, va->surfaces, (int)va->num_surfaces);
         }
         if (va->cfg != VA_INVALID_ID) {
-            vaDestroyConfig(va->dpy, va->cfg);
+            p_vaDestroyConfig(va->dpy, va->cfg);
         }
-        vaTerminate(va->dpy);
+        p_vaTerminate(va->dpy);
     }
     if (va->drm_fd >= 0) {
         close(va->drm_fd);
     }
     if (va->x11_dpy) {
-        XCloseDisplay(va->x11_dpy);
+        p_XCloseDisplay(va->x11_dpy);
     }
     free(va);
 }
 
 static RwpVa *rwp_va_init_common(RwpVa *va, uint32_t coded_w, uint32_t coded_h, int is_hevc, uint32_t num_surfaces) {
     int major = 0, minor = 0;
-    if (vaInitialize(va->dpy, &major, &minor) != VA_STATUS_SUCCESS) {
+    VAStatus st = p_vaInitialize(va->dpy, &major, &minor);
+    if (st != VA_STATUS_SUCCESS) {
+        snprintf(g_va_error, sizeof(g_va_error), "vaInitialize failed (VA error %d; check GPU/VA-API drivers)", (int)st);
         rwp_va_close(va);
         return NULL;
     }
@@ -183,7 +319,9 @@ static RwpVa *rwp_va_init_common(RwpVa *va, uint32_t coded_w, uint32_t coded_h, 
     memset(&attr, 0, sizeof(attr));
     attr.type = VAConfigAttribRTFormat;
     attr.value = VA_RT_FORMAT_YUV420;
-    if (vaCreateConfig(va->dpy, profile, VAEntrypointVLD, &attr, 1, &va->cfg) != VA_STATUS_SUCCESS) {
+    st = p_vaCreateConfig(va->dpy, profile, VAEntrypointVLD, &attr, 1, &va->cfg);
+    if (st != VA_STATUS_SUCCESS) {
+        snprintf(g_va_error, sizeof(g_va_error), "vaCreateConfig failed (VA error %d; profile unsupported)", (int)st);
         rwp_va_close(va);
         return NULL;
     }
@@ -195,15 +333,19 @@ static RwpVa *rwp_va_init_common(RwpVa *va, uint32_t coded_w, uint32_t coded_h, 
     s_attrs[0].value.type = VAGenericValueTypeInteger;
     s_attrs[0].value.value.i = VA_FOURCC_NV12;
 
-    if (vaCreateSurfaces(va->dpy, VA_RT_FORMAT_YUV420, coded_w, coded_h,
-                         va->surfaces, num_surfaces, s_attrs, 1) != VA_STATUS_SUCCESS) {
+    st = p_vaCreateSurfaces(va->dpy, VA_RT_FORMAT_YUV420, coded_w, coded_h,
+                            va->surfaces, num_surfaces, s_attrs, 1);
+    if (st != VA_STATUS_SUCCESS) {
+        snprintf(g_va_error, sizeof(g_va_error), "vaCreateSurfaces failed (VA error %d)", (int)st);
         rwp_va_close(va);
         return NULL;
     }
     va->num_surfaces = num_surfaces;
 
-    if (vaCreateContext(va->dpy, va->cfg, (int)coded_w, (int)coded_h, VA_PROGRESSIVE,
-                        va->surfaces, (int)num_surfaces, &va->ctx) != VA_STATUS_SUCCESS) {
+    st = p_vaCreateContext(va->dpy, va->cfg, (int)coded_w, (int)coded_h, VA_PROGRESSIVE,
+                           va->surfaces, (int)num_surfaces, &va->ctx);
+    if (st != VA_STATUS_SUCCESS) {
+        snprintf(g_va_error, sizeof(g_va_error), "vaCreateContext failed (VA error %d)", (int)st);
         rwp_va_close(va);
         return NULL;
     }
@@ -212,6 +354,10 @@ static RwpVa *rwp_va_init_common(RwpVa *va, uint32_t coded_w, uint32_t coded_h, 
 
 RwpVa *rwp_va_open(uint32_t coded_w, uint32_t coded_h, int is_hevc, uint32_t num_surfaces) {
     if (num_surfaces == 0 || num_surfaces > RWP_MAX_SURFACES) {
+        return NULL;
+    }
+    g_va_error[0] = '\0';
+    if (load_va_drm() != 0) {
         return NULL;
     }
     RwpVa *va = (RwpVa *)calloc(1, sizeof(RwpVa));
@@ -225,11 +371,13 @@ RwpVa *rwp_va_open(uint32_t coded_w, uint32_t coded_h, int is_hevc, uint32_t num
 
     va->drm_fd = open_render_node();
     if (va->drm_fd < 0) {
+        set_va_error("no /dev/dri/renderD* device found");
         rwp_va_close(va);
         return NULL;
     }
-    va->dpy = vaGetDisplayDRM(va->drm_fd);
+    va->dpy = p_vaGetDisplayDRM(va->drm_fd);
     if (!va->dpy) {
+        set_va_error("vaGetDisplayDRM failed");
         rwp_va_close(va);
         return NULL;
     }
@@ -238,6 +386,10 @@ RwpVa *rwp_va_open(uint32_t coded_w, uint32_t coded_h, int is_hevc, uint32_t num
 
 RwpVa *rwp_va_open_x11(uint32_t coded_w, uint32_t coded_h, int is_hevc, uint32_t num_surfaces) {
     if (num_surfaces == 0 || num_surfaces > RWP_MAX_SURFACES) {
+        return NULL;
+    }
+    g_va_error[0] = '\0';
+    if (load_va_x11() != 0) {
         return NULL;
     }
     RwpVa *va = (RwpVa *)calloc(1, sizeof(RwpVa));
@@ -249,18 +401,22 @@ RwpVa *rwp_va_open_x11(uint32_t coded_w, uint32_t coded_h, int is_hevc, uint32_t
     va->coded_h = coded_h;
     va->is_hevc = is_hevc;
 
-    va->x11_dpy = XOpenDisplay(NULL);
+    va->x11_dpy = p_XOpenDisplay(NULL);
     if (!va->x11_dpy) {
+        set_va_error("cannot open X11 display (DISPLAY)");
         rwp_va_close(va);
         return NULL;
     }
+    /* DefaultScreen/RootWindow/DisplayWidth/DisplayHeight are Xlib.h macros over
+     * fields of Display/Screen, so they need no libX11 symbol at runtime. */
     int screen = DefaultScreen(va->x11_dpy);
     va->x11_root = RootWindow(va->x11_dpy, screen);
     va->x11_w = DisplayWidth(va->x11_dpy, screen);
     va->x11_h = DisplayHeight(va->x11_dpy, screen);
 
-    va->dpy = vaGetDisplay(va->x11_dpy);
+    va->dpy = p_vaGetDisplay(va->x11_dpy);
     if (!va->dpy) {
+        set_va_error("vaGetDisplay(X11) failed");
         rwp_va_close(va);
         return NULL;
     }
@@ -271,7 +427,7 @@ int rwp_va_put_x11(RwpVa *va, uint8_t surface, uint32_t src_w, uint32_t src_h) {
     if (!va || !va->x11_dpy || surface >= va->num_surfaces || src_w == 0 || src_h == 0) {
         return -1;
     }
-    if (vaSyncSurface(va->dpy, va->surfaces[surface]) != VA_STATUS_SUCCESS) {
+    if (p_vaSyncSurface(va->dpy, va->surfaces[surface]) != VA_STATUS_SUCCESS) {
         return -2;
     }
     int dst_w = va->x11_w;
@@ -298,14 +454,14 @@ int rwp_va_put_x11(RwpVa *va, uint8_t surface, uint32_t src_w, uint32_t src_h) {
             sh = (unsigned short)crop_h;
         }
     }
-    VAStatus st = vaPutSurface(
+    VAStatus st = p_vaPutSurface(
         va->dpy,
         va->surfaces[surface],
         (Drawable)va->x11_root,
         sx, sy, sw, sh,
         0, 0, (unsigned short)dst_w, (unsigned short)dst_h,
         NULL, 0, VA_FRAME_PICTURE);
-    XFlush(va->x11_dpy);
+    p_XFlush(va->x11_dpy);
     return (st == VA_STATUS_SUCCESS) ? 0 : -4;
 }
 
@@ -395,23 +551,23 @@ int rwp_va_decode_h264(RwpVa *va, const RwpH264Input *in, const uint8_t *nal, ui
     }
 
     VABufferID bufs[4] = {VA_INVALID_ID, VA_INVALID_ID, VA_INVALID_ID, VA_INVALID_ID};
-    if (vaCreateBuffer(va->dpy, va->ctx, VAPictureParameterBufferType, sizeof(pp), 1, &pp, &bufs[0]) != VA_STATUS_SUCCESS ||
-        vaCreateBuffer(va->dpy, va->ctx, VAIQMatrixBufferType, sizeof(iq), 1, &iq, &bufs[1]) != VA_STATUS_SUCCESS ||
-        vaCreateBuffer(va->dpy, va->ctx, VASliceParameterBufferType, sizeof(sp), 1, &sp, &bufs[2]) != VA_STATUS_SUCCESS ||
-        vaCreateBuffer(va->dpy, va->ctx, VASliceDataBufferType, nal_len, 1, (void *)nal, &bufs[3]) != VA_STATUS_SUCCESS) {
+    if (p_vaCreateBuffer(va->dpy, va->ctx, VAPictureParameterBufferType, sizeof(pp), 1, &pp, &bufs[0]) != VA_STATUS_SUCCESS ||
+        p_vaCreateBuffer(va->dpy, va->ctx, VAIQMatrixBufferType, sizeof(iq), 1, &iq, &bufs[1]) != VA_STATUS_SUCCESS ||
+        p_vaCreateBuffer(va->dpy, va->ctx, VASliceParameterBufferType, sizeof(sp), 1, &sp, &bufs[2]) != VA_STATUS_SUCCESS ||
+        p_vaCreateBuffer(va->dpy, va->ctx, VASliceDataBufferType, nal_len, 1, (void *)nal, &bufs[3]) != VA_STATUS_SUCCESS) {
         for (int i = 0; i < 4; i++) {
-            if (bufs[i] != VA_INVALID_ID) vaDestroyBuffer(va->dpy, bufs[i]);
+            if (bufs[i] != VA_INVALID_ID) p_vaDestroyBuffer(va->dpy, bufs[i]);
         }
         return -2;
     }
 
-    VAStatus st = vaBeginPicture(va->dpy, va->ctx, va->surfaces[in->curr_surface]);
+    VAStatus st = p_vaBeginPicture(va->dpy, va->ctx, va->surfaces[in->curr_surface]);
     if (st == VA_STATUS_SUCCESS) {
-        st = vaRenderPicture(va->dpy, va->ctx, bufs, 4);
+        st = p_vaRenderPicture(va->dpy, va->ctx, bufs, 4);
     }
-    VAStatus st_end = vaEndPicture(va->dpy, va->ctx);
+    VAStatus st_end = p_vaEndPicture(va->dpy, va->ctx);
     for (int i = 0; i < 4; i++) {
-        vaDestroyBuffer(va->dpy, bufs[i]);
+        p_vaDestroyBuffer(va->dpy, bufs[i]);
     }
     return (st == VA_STATUS_SUCCESS && st_end == VA_STATUS_SUCCESS) ? 0 : -3;
 }
@@ -496,22 +652,22 @@ int rwp_va_decode_hevc(RwpVa *va, const RwpHevcInput *in, const uint8_t *nal, ui
     sp.slice_data_byte_offset = 2; /* 2-byte HEVC NAL header */
 
     VABufferID bufs[3] = {VA_INVALID_ID, VA_INVALID_ID, VA_INVALID_ID};
-    if (vaCreateBuffer(va->dpy, va->ctx, VAPictureParameterBufferType, sizeof(pp), 1, &pp, &bufs[0]) != VA_STATUS_SUCCESS ||
-        vaCreateBuffer(va->dpy, va->ctx, VASliceParameterBufferType, sizeof(sp), 1, &sp, &bufs[1]) != VA_STATUS_SUCCESS ||
-        vaCreateBuffer(va->dpy, va->ctx, VASliceDataBufferType, nal_len, 1, (void *)nal, &bufs[2]) != VA_STATUS_SUCCESS) {
+    if (p_vaCreateBuffer(va->dpy, va->ctx, VAPictureParameterBufferType, sizeof(pp), 1, &pp, &bufs[0]) != VA_STATUS_SUCCESS ||
+        p_vaCreateBuffer(va->dpy, va->ctx, VASliceParameterBufferType, sizeof(sp), 1, &sp, &bufs[1]) != VA_STATUS_SUCCESS ||
+        p_vaCreateBuffer(va->dpy, va->ctx, VASliceDataBufferType, nal_len, 1, (void *)nal, &bufs[2]) != VA_STATUS_SUCCESS) {
         for (int i = 0; i < 3; i++) {
-            if (bufs[i] != VA_INVALID_ID) vaDestroyBuffer(va->dpy, bufs[i]);
+            if (bufs[i] != VA_INVALID_ID) p_vaDestroyBuffer(va->dpy, bufs[i]);
         }
         return -2;
     }
 
-    VAStatus st = vaBeginPicture(va->dpy, va->ctx, va->surfaces[in->curr_surface]);
+    VAStatus st = p_vaBeginPicture(va->dpy, va->ctx, va->surfaces[in->curr_surface]);
     if (st == VA_STATUS_SUCCESS) {
-        st = vaRenderPicture(va->dpy, va->ctx, bufs, 3);
+        st = p_vaRenderPicture(va->dpy, va->ctx, bufs, 3);
     }
-    VAStatus st_end = vaEndPicture(va->dpy, va->ctx);
+    VAStatus st_end = p_vaEndPicture(va->dpy, va->ctx);
     for (int i = 0; i < 3; i++) {
-        vaDestroyBuffer(va->dpy, bufs[i]);
+        p_vaDestroyBuffer(va->dpy, bufs[i]);
     }
     return (st == VA_STATUS_SUCCESS && st_end == VA_STATUS_SUCCESS) ? 0 : -3;
 }
@@ -523,17 +679,22 @@ int rwp_va_export_dmabuf(RwpVa *va, uint8_t surface, RwpDmaBuf *out) {
     memset(out, 0, sizeof(*out));
     for (int i = 0; i < 4; i++) out->fds[i] = -1;
 
-    if (vaSyncSurface(va->dpy, va->surfaces[surface]) != VA_STATUS_SUCCESS) {
+    if (p_vaSyncSurface(va->dpy, va->surfaces[surface]) != VA_STATUS_SUCCESS) {
         return -2;
+    }
+    if (!p_vaExportSurfaceHandle) {
+        set_va_error("vaExportSurfaceHandle missing (libva too old; need libva 2.x)");
+        return -4;
     }
     VADRMPRIMESurfaceDescriptor desc;
     memset(&desc, 0, sizeof(desc));
-    if (vaExportSurfaceHandle(
+    if (p_vaExportSurfaceHandle(
             va->dpy,
             va->surfaces[surface],
             VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,
             VA_EXPORT_SURFACE_READ_ONLY | VA_EXPORT_SURFACE_SEPARATE_LAYERS,
             &desc) != VA_STATUS_SUCCESS) {
+        set_va_error("vaExportSurfaceHandle failed");
         return -3;
     }
     out->fourcc = desc.fourcc;

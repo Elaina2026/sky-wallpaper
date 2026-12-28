@@ -12,7 +12,7 @@ use crate::pacing;
 use crate::stream::{FrameParams, Stream, SURFACES};
 use rwp_common::v2::{self, Kind};
 use rwp_common::{paths, AppSettings, IpcCommand, IpcResponse, PauseReason, PlayerState, StatusInfo};
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void, CStr};
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -111,6 +111,7 @@ extern "C" {
     fn rwp_va_decode_hevc(va: *mut c_void, input: *const RwpHevcInput, nal: *const u8, nal_len: u32) -> i32;
     fn rwp_va_export_dmabuf(va: *mut c_void, surface: u8, out: *mut DmaBufFrame) -> i32;
     fn rwp_va_put_x11(va: *mut c_void, surface: u8, src_w: u32, src_h: u32) -> i32;
+    fn rwp_va_last_error() -> *const c_char;
 }
 
 struct VaDecoder {
@@ -139,7 +140,18 @@ impl VaDecoder {
         };
         if raw.is_null() {
             let kind = if x11_mode { "X11" } else { "DRM" };
-            return Err(format!("VA-API ({kind}) init failed (check GPU drivers via vainfo)"));
+            let detail = unsafe {
+                let p = rwp_va_last_error();
+                if p.is_null() {
+                    String::new()
+                } else {
+                    CStr::from_ptr(p).to_string_lossy().into_owned()
+                }
+            };
+            if detail.is_empty() {
+                return Err(format!("VA-API ({kind}) init failed (check GPU drivers via vainfo)"));
+            }
+            return Err(format!("VA-API ({kind}) init failed: {detail}"));
         }
         Ok(VaDecoder { raw, h264_sps, h264_pps, x11_mode })
     }

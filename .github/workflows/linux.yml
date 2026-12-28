@@ -72,6 +72,95 @@ jobs:
           ./target/release/rwp-pack
           ls -lh ./target/release/rwp-studio ./target/release/rwp-player ./target/release/rwp-pack
 
+      - name: Smoke test rwp-player idle daemon without libva (catalog-host simulation)
+        run: |
+          set -euo pipefail
+          # rwp-player must not hard-link libva/libX11: the AppImage catalog test
+          # runner has no libva runtime packages, and Studio discards stderr.
+          # VA-API/X11 are dlopen()ed lazily only when a wallpaper is played.
+          if readelf -d target/release/rwp-player | grep -Eq 'NEEDED.*(libva|libX11)'; then
+            echo "::error::rwp-player hard-links libva/libX11; load them with dlopen instead" >&2
+            readelf -d target/release/rwp-player
+            exit 1
+          fi
+          readelf -d target/release/rwp-player | grep NEEDED
+
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          mkdir -p "$tmp/home" "$tmp/data" "$tmp/config" "$tmp/runtime"
+          chmod 700 "$tmp/runtime"
+          cat > "$tmp/probe.py" <<'PY'
+          import json, os, socket, sys, time
+
+          sock_path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "sky-wallpaper.sock")
+
+          def rpc(cmd):
+              with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                  s.settimeout(3)
+                  s.connect(sock_path)
+                  s.sendall(json.dumps(cmd).encode() + b"\n")
+                  data = b""
+                  while not data.endswith(b"\n"):
+                      chunk = s.recv(4096)
+                      if not chunk:
+                          break
+                      data += chunk
+              return json.loads(data)
+
+          deadline = time.time() + 5
+          while True:
+              try:
+                  resp = rpc("GetStatus")
+                  break
+              except (FileNotFoundError, ConnectionRefusedError):
+                  if time.time() >= deadline:
+                      print("rwp-player did not answer GetStatus in time", file=sys.stderr)
+                      sys.exit(1)
+                  time.sleep(0.1)
+          status = resp["Status"]
+          assert status["state"] == "Idle", resp
+          assert status["wallpaper"] is None, resp
+          assert status["error"] == "", resp
+          print("GetStatus OK:", status)
+
+          # A failing command must not kill the daemon; a host without VA-API
+          # reports its missing library here instead of failing at process start.
+          err = rpc({"LoadWallpaper": {"path": "/nonexistent/wallpaper.rwp"}})
+          assert "Error" in err and "nonexistent" in err["Error"]["message"], err
+          status = rpc("GetStatus")["Status"]
+          assert status["state"] == "Idle" and status["error"], status
+          print("Error handling OK:", status["error"])
+
+          assert rpc("Shutdown") == "Ok"
+          print("Shutdown OK")
+          PY
+          cat > "$tmp/run.sh" <<'SH'
+          #!/bin/bash
+          set -euo pipefail
+          # Hide libva inside a private mount namespace: the dynamic loader sees a
+          # host without libva, just like the AppImage catalog test environment.
+          for lib in libva.so.2 libva-drm.so.2 libva-x11.so.2; do
+            p="/usr/lib/x86_64-linux-gnu/$lib"
+            if [ -e "$p" ]; then mount --bind /dev/null "$p"; fi
+          done
+          export XDG_RUNTIME_DIR="$SMOKE_TMP/runtime"
+          export XDG_DATA_HOME="$SMOKE_TMP/data"
+          export XDG_CONFIG_HOME="$SMOKE_TMP/config"
+          export HOME="$SMOKE_TMP/home"
+          unset WAYLAND_DISPLAY DISPLAY
+          "$SMOKE_BIN" >"$SMOKE_TMP/player.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          python3 "$SMOKE_TMP/probe.py"
+          wait "$pid"
+          trap - EXIT
+          test ! -e "$XDG_RUNTIME_DIR/sky-wallpaper.sock"
+          SH
+          chmod +x "$tmp/run.sh"
+          sudo env SMOKE_TMP="$tmp" SMOKE_BIN="$PWD/target/release/rwp-player" unshare -m "$tmp/run.sh"
+          cat "$tmp/player.log"
+          grep -q "socket:" "$tmp/player.log"
+
       - name: Build AppImage
         id: appimage
         working-directory: ${{ github.workspace }}

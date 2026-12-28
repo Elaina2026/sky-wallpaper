@@ -24,10 +24,10 @@ fn main() {
                 .flag_if_supported("-Wall")
                 .flag_if_supported("-Wextra")
                 .compile("rwp_va_shim");
-            println!("cargo:rustc-link-lib=va");
-            println!("cargo:rustc-link-lib=va-drm");
-            println!("cargo:rustc-link-lib=va-x11");
-            println!("cargo:rustc-link-lib=X11");
+            // Do NOT link libva/libva-drm/libva-x11/libX11 here: linux_va.c
+            // dlopen()s them lazily. Hard link deps made rwp-player die in the
+            // dynamic loader on hosts without libva (e.g. the AppImage catalog
+            // test runner), before it could bind its IPC socket.
         }
     }
     // Đổi logo hoặc app.rc thì phải nhúng lại vào exe.

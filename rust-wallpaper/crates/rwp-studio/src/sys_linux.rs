@@ -29,11 +29,32 @@ pub fn spawn_player() -> Result<(), String> {
     if !exe.is_file() {
         return Err(format!("Could not find {}", exe.display()));
     }
-    Command::new(&exe)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
+    // Keep the daemon's stderr/stdout in player.log instead of discarding it with
+    // Stdio::null(): dynamic-loader failures (e.g. missing libva.so.2) and startup
+    // panics used to leave no trace when Studio reported "not responding".
+    let log_path = paths::data_dir().join("player.log");
+    let log_file = std::fs::create_dir_all(paths::data_dir())
+        .ok()
+        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(&log_path).ok());
+    let mut cmd = Command::new(&exe);
+    cmd.stdin(Stdio::null());
+    match log_file {
+        Some(file) => match file.try_clone() {
+            Ok(err_file) => {
+                cmd.stdout(Stdio::from(file));
+                cmd.stderr(Stdio::from(err_file));
+            }
+            Err(_) => {
+                cmd.stdout(Stdio::from(file));
+                cmd.stderr(Stdio::null());
+            }
+        },
+        None => {
+            cmd.stdout(Stdio::null());
+            cmd.stderr(Stdio::null());
+        }
+    }
+    cmd.spawn()
         .map(|_| ())
         .map_err(|e| format!("Failed to start rwp-player: {e}"))
 }

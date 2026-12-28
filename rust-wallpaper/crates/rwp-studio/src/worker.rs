@@ -171,7 +171,18 @@ pub fn ensure_player() -> Result<(), String> {
             return Ok(());
         }
     }
-    Err(tr("rwp-player đã được chạy nhưng chưa phản hồi (xem player.log trong %LOCALAPPDATA%\\RustWallpaper)"))
+    let msg = tr("rwp-player đã được chạy nhưng chưa phản hồi (xem player.log trong %LOCALAPPDATA%\\RustWallpaper)");
+    // Bản dịch dùng chung đường dẫn Windows; trên Linux thay bằng thư mục dữ liệu thật
+    // (mặc định ~/.local/share/sky-wallpaper) để người dùng tìm đúng player.log.
+    #[cfg(windows)]
+    {
+        Err(msg)
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = paths::data_dir().display().to_string();
+        Err(msg.replace("%LOCALAPPDATA%\\RustWallpaper", &dir))
+    }
 }
 
 pub fn push_settings(settings: &AppSettings) -> Result<(), String> {
