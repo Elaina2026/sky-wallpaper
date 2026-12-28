@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "albedos-paradise-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/6f042521.mp4",
+      "sha256": "8d70513121d875cda07ed92ab50639a378938e0f887ef2c399f433a95afc9bec",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "linh4747",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/6f042521.jpg"
+    },
+    {
       "name": "frieren-quiet-ripples-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/4b4c23b0.mp4",
       "sha256": "590582ee624a6174904fc9bba8f8c9252773a252b8c6145a7408bd84031273dd",
