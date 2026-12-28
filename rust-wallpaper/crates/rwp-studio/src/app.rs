@@ -673,6 +673,7 @@ impl StudioApp {
                     self.login_code = None;
                     match r {
                         Ok(name) => {
+                            self.people.remove(&name); // tải lại hồ sơ bằng token vừa có
                             self.user = Some(name);
                             self.samples = None; // tải lại để biết đã tim video nào
                             self.stats_loaded = false;

@@ -4,7 +4,8 @@ use rwp_common::paths;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rwp_compiler::{mf::MfSource, FrameSource};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
@@ -193,6 +194,7 @@ pub fn saved_user() -> Option<String> {
 
 pub fn logout() {
     delete_token();
+    clear_token_cache();
     let _ = std::fs::remove_file(user_file());
 }
 
@@ -300,22 +302,93 @@ pub struct Profile {
     pub avatar: Vec<u8>,
 }
 
-/// Chỉ đọc thông tin công khai của tài khoản, không cần token.
+const PROFILE_TTL: u64 = 7 * 24 * 3600;
+
+#[derive(Serialize, Deserialize)]
+struct ProfileCache {
+    name: String,
+    avatar_url: String,
+    fetched_at: u64,
+}
+
+fn valid_login(login: &str) -> bool {
+    !login.is_empty() && login.len() <= 39 && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn profile_paths(login: &str) -> (PathBuf, PathBuf) {
+    let dir = paths::data_dir().join("profiles");
+    (dir.join(format!("{login}.json")), dir.join(format!("{login}.img")))
+}
+
+fn read_profile_cache(login: &str) -> (Option<ProfileCache>, Vec<u8>) {
+    let (meta_path, img_path) = profile_paths(login);
+    let meta = std::fs::read(&meta_path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let img = std::fs::read(&img_path).unwrap_or_default();
+    (meta, img)
+}
+
+fn write_profile_cache(login: &str, meta: &ProfileCache, img: &[u8]) {
+    let (meta_path, img_path) = profile_paths(login);
+    if let Some(dir) = meta_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if !img.is_empty() {
+        let _ = std::fs::write(&img_path, img);
+    }
+    if let Ok(bytes) = serde_json::to_vec(meta) {
+        let _ = std::fs::write(&meta_path, bytes);
+    }
+}
+
+/// Hồ sơ công khai: có token thì gọi API (5000 lượt/giờ) và nhớ đĩa 7 ngày; chưa đăng nhập thì
+/// chỉ tải avatar qua `github.com/<user>.png` — không đụng API ẩn danh (60 lượt/giờ theo IP).
 pub fn profile(login: &str) -> Result<Profile, String> {
     #[derive(Deserialize)]
     struct User {
         name: Option<String>,
         avatar_url: String,
     }
-    let u: User = json(&format!("https://api.github.com/users/{login}"), None)?;
-    let sep = if u.avatar_url.contains('?') { '&' } else { '?' };
-    let avatar = http(&format!("{}{sep}s=128", u.avatar_url), None).unwrap_or_default();
-    Ok(Profile { name: u.name.unwrap_or_default(), avatar })
+    if !valid_login(login) {
+        return Err("Tên tài khoản GitHub không hợp lệ".into());
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
+    let (cached, cached_img) = read_profile_cache(login);
+    if let Some(c) = &cached {
+        if now.saturating_sub(c.fetched_at) < PROFILE_TTL && !cached_img.is_empty() {
+            return Ok(Profile { name: c.name.clone(), avatar: cached_img });
+        }
+    }
+    if let Ok(token) = valid_token() {
+        let url = format!("https://api.github.com/users/{login}");
+        if let Ok(u) = http_auth(&url, &token).and_then(|b| serde_json::from_slice::<User>(&b).map_err(|e| e.to_string())) {
+            let sep = if u.avatar_url.contains('?') { '&' } else { '?' };
+            let avatar = http(&format!("{}{sep}s=128", u.avatar_url), None).unwrap_or_else(|_| cached_img.clone());
+            let meta = ProfileCache { name: u.name.unwrap_or_default(), avatar_url: u.avatar_url, fetched_at: now };
+            write_profile_cache(login, &meta, &avatar);
+            return Ok(Profile { name: meta.name, avatar });
+        }
+    }
+    if let (Some(c), false) = (&cached, cached_img.is_empty()) {
+        return Ok(Profile { name: c.name.clone(), avatar: cached_img });
+    }
+    let name = cached.map(|c| c.name).unwrap_or_default();
+    let avatar = http(&format!("https://github.com/{login}.png?size=128"), None).unwrap_or(cached_img);
+    Ok(Profile { name, avatar })
 }
 
 // ------------------------------------------------------------ token trong Windows Credential Manager
 
 const CRED: &str = "SkyWallpaper.GitHub";
+
+/// Tuần tự hóa việc kiểm tra/làm mới token: refresh token của GitHub chỉ dùng một lần và bị xoay
+/// vòng, nên hai luồng cùng refresh sẽ làm hỏng token của nhau (lỗi "Cần đăng nhập GitHub lại").
+static TOKEN_LOCK: Mutex<()> = Mutex::new(());
+/// Token vừa xác minh còn hạn (tránh gọi /user lặp lại cho từng hồ sơ).
+static TOKEN_CHECK: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+fn clear_token_cache() {
+    *TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 fn store_token(access: &str, refresh: &str) -> Result<(), String> {
     let mut name = wide(CRED);
@@ -348,19 +421,62 @@ fn delete_token() {
     }
 }
 
-/// Token còn dùng được; hết hạn thì tự làm mới.
+/// Token còn dùng được; hết hạn thì tự làm mới. Có khóa để nhiều luồng không refresh chồng nhau.
 fn valid_token() -> Result<String, String> {
     const AGAIN: &str = "Cần đăng nhập GitHub lại";
+    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (access, refresh) = read_token().ok_or(AGAIN)?;
+    if let Some((cached, at)) = TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if cached == access && at.elapsed() < Duration::from_secs(120) {
+            return Ok(access);
+        }
+    }
     if user_name(&access).is_ok() {
+        *TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some((access.clone(), Instant::now()));
         return Ok(access);
+    }
+    if refresh.is_empty() {
+        return Err(AGAIN.into());
     }
     let id = CLIENT_ID.ok_or(AGAIN)?;
     let body = format!("client_id={id}&grant_type=refresh_token&refresh_token={refresh}");
     let t: Token = json("https://github.com/login/oauth/access_token", Some(&body)).map_err(auth_err)?;
     let access = t.access_token.ok_or(AGAIN)?;
-    store_token(&access, &t.refresh_token.unwrap_or_default())?;
+    // GitHub xoay vòng refresh token; nếu phản hồi không kèm token mới thì giữ token cũ,
+    // không ghi đè bằng chuỗi rỗng.
+    let next_refresh = t.refresh_token.filter(|s| !s.is_empty()).unwrap_or(refresh);
+    store_token(&access, &next_refresh)?;
+    *TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some((access.clone(), Instant::now()));
     Ok(access)
+}
+
+/// Bỏ qua cache kiểm tra token rồi xác minh/làm mới lại; trả về token mới nếu đã đổi.
+fn refresh_if_rotated(old: &str) -> Result<Option<String>, String> {
+    clear_token_cache();
+    let t = valid_token()?;
+    Ok((t != old).then_some(t))
+}
+
+fn server_auth_msg(e: String) -> String {
+    if e.contains("Cần đăng nhập GitHub lại") {
+        "GitHub chưa xác nhận được đăng nhập, thử lại sau".into()
+    } else {
+        e
+    }
+}
+
+/// Gửi yêu cầu cần token; máy chủ báo token hết hạn (vd. token vừa hết hạn ngay sau lần kiểm
+/// tra trước) thì làm mới rồi thử lại một lần thay vì đăng xuất người dùng.
+fn with_token_retry<T>(token: &str, call: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
+    match call(token) {
+        Err(e) if e.contains("Cần đăng nhập GitHub lại") => {
+            let Some(t) = refresh_if_rotated(token).map_err(|e| format!("Đăng nhập: {e}"))? else {
+                return Err(server_auth_msg(e));
+            };
+            call(&t).map_err(server_auth_msg)
+        }
+        other => other,
+    }
 }
 
 pub fn has_token() -> bool {
@@ -465,15 +581,20 @@ pub fn submit(path: &Path, name: &str) -> Result<(), String> {
     let token = valid_token().map_err(|e| format!("Đăng nhập: {e}"))?;
     let thumbs = thumbnails(path).map_err(|e| format!("Đọc video: {e}"))?;
     let video = std::fs::read(path).map_err(|e| e.to_string())?;
-    let start = inbox(serde_json::json!({
-        "action": "begin", "github_token": token, "name": name.trim(), "size": video.len(),
-        "thumbs": thumbs, "agreed_at": agreed,
-    }))
+    let start = with_token_retry(&token, |t| {
+        inbox(serde_json::json!({
+            "action": "begin", "github_token": t, "name": name.trim(), "size": video.len(),
+            "thumbs": &thumbs, "agreed_at": &agreed,
+        }))
+    })
     .map_err(|e| format!("Xin link tải: {e}"))?;
     let url = start.upload_url.ok_or("Thiếu link tải lên")?;
     request("PUT", &url, "Content-Type: video/mp4\r\n", &video).map_err(|e| format!("Tải lên Drive: {e}"))?;
-    inbox(serde_json::json!({ "action": "finish", "github_token": token, "id": start.id }))
-        .map_err(|e| format!("Tạo bài chờ duyệt: {e}"))?;
+    let sub_id = start.id;
+    with_token_retry(&token, |t| {
+        inbox(serde_json::json!({ "action": "finish", "github_token": t, "id": &sub_id }))
+    })
+    .map_err(|e| format!("Tạo bài chờ duyệt: {e}"))?;
     Ok(())
 }
 
@@ -586,13 +707,17 @@ pub fn stats() -> Stats {
 /// Bật/tắt tim, trả về tổng tim mới.
 pub fn set_like(id: &str, on: bool) -> Result<u64, String> {
     let token = valid_token().map_err(|e| format!("Đăng nhập: {e}"))?;
-    let v = inbox_value(serde_json::json!({ "action": "like", "github_token": token, "id": id, "on": on }))?;
+    let v = with_token_retry(&token, |t| {
+        inbox_value(serde_json::json!({ "action": "like", "github_token": t, "id": id, "on": on }))
+    })?;
     Ok(v["likes"].as_u64().unwrap_or_default())
 }
 
 pub fn set_name(name: &str) -> Result<String, String> {
     let token = valid_token().map_err(|e| format!("Đăng nhập: {e}"))?;
-    let v = inbox_value(serde_json::json!({ "action": "set_name", "github_token": token, "name": name }))?;
+    let v = with_token_retry(&token, |t| {
+        inbox_value(serde_json::json!({ "action": "set_name", "github_token": t, "name": name }))
+    })?;
     Ok(v["name"].as_str().unwrap_or_default().to_string())
 }
 

@@ -5,7 +5,8 @@ use rwp_common::paths;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CLIENT_ID: Option<&str> = option_env!("SKY_GH_CLIENT_ID");
@@ -168,6 +169,7 @@ pub fn saved_user() -> Option<String> {
 pub fn logout() {
     let _ = std::fs::remove_file(token_file());
     let _ = std::fs::remove_file(user_file());
+    clear_token_cache();
 }
 
 fn store_token(access: &str, refresh: &str) -> Result<(), String> {
@@ -216,18 +218,68 @@ fn user_name(token: &str) -> Result<String, String> {
     Ok(u.login)
 }
 
+/// Serializes token checks/refreshes: GitHub refresh tokens are single-use and rotate, so two
+/// threads refreshing at once would break each other's token.
+static TOKEN_LOCK: Mutex<()> = Mutex::new(());
+static TOKEN_CHECK: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+fn clear_token_cache() {
+    *TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
 fn valid_token() -> Result<String, String> {
     const AGAIN: &str = "Please sign in to GitHub again";
+    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (access, refresh) = read_token().ok_or(AGAIN)?;
+    if let Some((cached, at)) = TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        if cached == access && at.elapsed() < Duration::from_secs(120) {
+            return Ok(access);
+        }
+    }
     if user_name(&access).is_ok() {
+        *TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some((access.clone(), Instant::now()));
         return Ok(access);
+    }
+    if refresh.is_empty() {
+        return Err(AGAIN.into());
     }
     let id = CLIENT_ID.ok_or(AGAIN)?;
     let body = format!("client_id={id}&grant_type=refresh_token&refresh_token={refresh}");
     let t: Token = json_post_form("https://github.com/login/oauth/access_token", &body)?;
     let access = t.access_token.ok_or(AGAIN)?;
-    store_token(&access, &t.refresh_token.unwrap_or_default())?;
+    let next_refresh = t.refresh_token.filter(|s| !s.is_empty()).unwrap_or(refresh);
+    store_token(&access, &next_refresh)?;
+    *TOKEN_CHECK.lock().unwrap_or_else(|e| e.into_inner()) = Some((access.clone(), Instant::now()));
     Ok(access)
+}
+
+/// Drop the token-check cache, then verify/refresh again; returns the new token if it rotated.
+fn refresh_if_rotated(old: &str) -> Result<Option<String>, String> {
+    clear_token_cache();
+    let t = valid_token()?;
+    Ok((t != old).then_some(t))
+}
+
+fn server_auth_msg(e: String) -> String {
+    if e.contains("Cần đăng nhập GitHub lại") {
+        "GitHub could not confirm the sign-in, please try again".into()
+    } else {
+        e
+    }
+}
+
+/// Runs a token-bearing request; if the server reports the token expired (e.g. it expired right
+/// after the last check), refresh and retry once instead of signing the user out.
+fn with_token_retry<T>(token: &str, call: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
+    match call(token) {
+        Err(e) if e.contains("Cần đăng nhập GitHub lại") => {
+            let Some(t) = refresh_if_rotated(token)? else {
+                return Err(server_auth_msg(e));
+            };
+            call(&t).map_err(server_auth_msg)
+        }
+        other => other,
+    }
 }
 
 pub fn login(show: impl FnOnce(String)) -> Result<String, String> {
@@ -308,16 +360,79 @@ pub struct Profile {
     pub avatar: Vec<u8>,
 }
 
+const PROFILE_TTL: u64 = 7 * 24 * 3600;
+
+#[derive(Serialize, Deserialize)]
+struct ProfileCache {
+    name: String,
+    avatar_url: String,
+    fetched_at: u64,
+}
+
+fn valid_login(login: &str) -> bool {
+    !login.is_empty() && login.len() <= 39 && login.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+fn profile_paths(login: &str) -> (PathBuf, PathBuf) {
+    let dir = paths::data_dir().join("profiles");
+    (dir.join(format!("{login}.json")), dir.join(format!("{login}.img")))
+}
+
+fn read_profile_cache(login: &str) -> (Option<ProfileCache>, Vec<u8>) {
+    let (meta_path, img_path) = profile_paths(login);
+    let meta = std::fs::read(&meta_path).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let img = std::fs::read(&img_path).unwrap_or_default();
+    (meta, img)
+}
+
+fn write_profile_cache(login: &str, meta: &ProfileCache, img: &[u8]) {
+    let (meta_path, img_path) = profile_paths(login);
+    if let Some(dir) = meta_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if !img.is_empty() {
+        let _ = std::fs::write(&img_path, img);
+    }
+    if let Ok(bytes) = serde_json::to_vec(meta) {
+        let _ = std::fs::write(&meta_path, bytes);
+    }
+}
+
+/// Public profile: when signed in, use the API (5000 req/h) and cache on disk for 7 days; when
+/// signed out, only fetch the avatar from `github.com/<user>.png` — never the anonymous API
+/// (60 req/h shared per IP), which used to surface "HTTP 403" errors in the profile tab.
 pub fn profile(login: &str) -> Result<Profile, String> {
     #[derive(Deserialize)]
     struct User {
         name: Option<String>,
         avatar_url: String,
     }
-    let u: User = json_get(&format!("https://api.github.com/users/{login}"))?;
-    let sep = if u.avatar_url.contains('?') { '&' } else { '?' };
-    let avatar = curl_get(&format!("{}{sep}s=128", u.avatar_url), None).unwrap_or_default();
-    Ok(Profile { name: u.name.unwrap_or_default(), avatar })
+    if !valid_login(login) {
+        return Err("Invalid GitHub username".into());
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or(Duration::ZERO).as_secs();
+    let (cached, cached_img) = read_profile_cache(login);
+    if let Some(c) = &cached {
+        if now.saturating_sub(c.fetched_at) < PROFILE_TTL && !cached_img.is_empty() {
+            return Ok(Profile { name: c.name.clone(), avatar: cached_img });
+        }
+    }
+    if let Ok(token) = valid_token() {
+        let url = format!("https://api.github.com/users/{login}");
+        if let Ok(u) = curl_get(&url, Some(&token)).and_then(|b| serde_json::from_slice::<User>(&b).map_err(|e| e.to_string())) {
+            let sep = if u.avatar_url.contains('?') { '&' } else { '?' };
+            let avatar = curl_get(&format!("{}{sep}s=128", u.avatar_url), None).unwrap_or_else(|_| cached_img.clone());
+            let meta = ProfileCache { name: u.name.unwrap_or_default(), avatar_url: u.avatar_url, fetched_at: now };
+            write_profile_cache(login, &meta, &avatar);
+            return Ok(Profile { name: meta.name, avatar });
+        }
+    }
+    if let (Some(c), false) = (&cached, cached_img.is_empty()) {
+        return Ok(Profile { name: c.name.clone(), avatar: cached_img });
+    }
+    let name = cached.map(|c| c.name).unwrap_or_default();
+    let avatar = curl_get(&format!("https://github.com/{login}.png?size=128"), None).unwrap_or(cached_img);
+    Ok(Profile { name, avatar })
 }
 
 fn terms_file() -> PathBuf {
@@ -364,18 +479,22 @@ pub fn submit(path: &Path, name: &str) -> Result<(), String> {
     }
     let agreed = terms_accepted().ok_or("Terms not accepted")?;
     let token = valid_token()?;
-    let start = inbox_value(serde_json::json!({
-        "action": "begin",
-        "github_token": token,
-        "name": name.trim(),
-        "size": size,
-        "thumbs": [],
-        "agreed_at": agreed,
-    }))?;
-    let id = start["id"].as_str().ok_or("Missing submission id")?;
-    let url = start["upload_url"].as_str().ok_or("Missing upload URL")?;
-    curl_put_file(url, path, "video/mp4")?;
-    inbox_value(serde_json::json!({ "action": "finish", "github_token": token, "id": id }))?;
+    let start = with_token_retry(&token, |t| {
+        inbox_value(serde_json::json!({
+            "action": "begin",
+            "github_token": t,
+            "name": name.trim(),
+            "size": size,
+            "thumbs": [],
+            "agreed_at": &agreed,
+        }))
+    })?;
+    let id = start["id"].as_str().ok_or("Missing submission id")?.to_owned();
+    let url = start["upload_url"].as_str().ok_or("Missing upload URL")?.to_owned();
+    curl_put_file(&url, path, "video/mp4")?;
+    with_token_retry(&token, |t| {
+        inbox_value(serde_json::json!({ "action": "finish", "github_token": t, "id": &id }))
+    })?;
     Ok(())
 }
 
@@ -466,13 +585,17 @@ pub fn stats() -> Stats {
 
 pub fn set_like(id: &str, on: bool) -> Result<u64, String> {
     let token = valid_token()?;
-    let v = inbox_value(serde_json::json!({ "action": "like", "github_token": token, "id": id, "on": on }))?;
+    let v = with_token_retry(&token, |t| {
+        inbox_value(serde_json::json!({ "action": "like", "github_token": t, "id": id, "on": on }))
+    })?;
     Ok(v["likes"].as_u64().unwrap_or_default())
 }
 
 pub fn set_name(name: &str) -> Result<String, String> {
     let token = valid_token()?;
-    let v = inbox_value(serde_json::json!({ "action": "set_name", "github_token": token, "name": name }))?;
+    let v = with_token_retry(&token, |t| {
+        inbox_value(serde_json::json!({ "action": "set_name", "github_token": t, "name": name }))
+    })?;
     Ok(v["name"].as_str().unwrap_or_default().to_string())
 }
 
