@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Hatsune Miku Crystal Elegance 4K",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/ce5c85c4.mp4",
+      "sha256": "eebc563ad62d395f9ab23eff3fbeddf1f7c4570b3fa2d9a8e809ed50aa5296b7",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "duongthientruong16042011-ai",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/ce5c85c4.jpg"
+    },
+    {
       "name": "Interstellar Gargantua  black hole 4K live wallpaper for fre",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/cdb22211.mp4",
       "sha256": "a50e1c49d80e1f9785858dbc704a39d829e2a15ce6110a3e0d1ba33de312c9b5",
