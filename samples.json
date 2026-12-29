@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "video_chua_lanh_ngang_10s_1080p",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/807d5592.mp4",
+      "sha256": "84a28cafd892606994b873697bee76a986588af15fb20d37e9e53c49535ee08f",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "trunglt2405-oss",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/807d5592.jpg"
+    },
+    {
       "name": "The Silver Surfer - Chrome Sentinel Live Wallpaper _ 4K 3840",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/5722a269.mp4",
       "sha256": "6bc31eafd3c0f1e8ccbde20bd0217393b7a6c8226a8136c277cd8e3d90b54444",
