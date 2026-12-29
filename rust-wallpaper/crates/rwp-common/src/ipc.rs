@@ -40,7 +40,7 @@ pub enum PlayerState {
     ManualPause,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusInfo {
     pub state: PlayerState,
     pub wallpaper: Option<String>,

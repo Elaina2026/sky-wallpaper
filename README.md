@@ -4,7 +4,7 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 
 ## Table of contents
 
-- [What's new in 1.2.6](#whats-new-in-126)
+- [What's new in 1.2.7](#whats-new-in-127)
 - [Why Sky Wallpaper](#why-sky-wallpaper)
 - [Features](#features)
 - [System requirements](#system-requirements)
@@ -16,6 +16,13 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 - [FAQ](#faq)
 - [Status / roadmap](#status--roadmap)
 - [License](#license)
+
+## What's new in 1.2.7
+
+- **Studio stays idle at zero redraw cost:** the status watcher now wakes Studio and redraws only when the player state actually changes, instead of repainting once per second while idle. One short timed settle frame (~1.5 s after the first frame) lets the graphics driver release the startup buffers, so idle Studio still settles to the full low-memory state (~105 MB committed, ~71 MB private working set, ~9 MB GPU shared) with no periodic CPU usage.
+- **Lighter Samples tab:** sample thumbnails and author avatars are fetched and decoded only for cards near the viewport. Sample thumbnails are bounded by a 16-entry texture LRU (compressed bytes stay cached for instant scroll-back); avatars are downscaled to at most 160x160 (GitHub identicons are 420x420) and kept in a separate 16-entry LRU. In a 59-sample test the Samples tab settles around 110-117 MB committed memory and 26-30 MB GPU dedicated memory (down from ~165 MB / ~62 MB in 1.2.6), and stops redrawing once loaded.
+- **Lower Studio UI overhead:** the title-bar logo uses a 64x64 downsample instead of the 256x256 source, library card keys and tooltip lines are precomputed once, off-screen library and sample cards skip painting and hover work, the backdrop borrows its texture handle instead of cloning it every frame, and the profile view no longer clones profile data each frame.
+- **Version metadata:** updated `FileVersion` / `ProductVersion` (and numeric `FILEVERSION` / `PRODUCTVERSION`) for `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` to 1.2.7.
 
 ## What's new in 1.2.6
 
@@ -93,14 +100,14 @@ Notes on that table:
 - A GPU with hardware video decode support (practically any GPU from the last decade qualifies; this is the same decoder Windows itself uses to play video).
 - No specific RAM/CPU minimums beyond what's needed to run Windows itself — the app's own footprint is a few megabytes.
 
-### Linux (`SkyWallpaper-1.2.6-x86_64.AppImage`)
+### Linux (`SkyWallpaper-1.2.7-x86_64.AppImage`)
 - `ffmpeg` (only used during one-time conversion, 0 MB background RAM), `libva` / VA-API GPU drivers, and either a Wayland compositor supporting `zwlr_layer_shell_v1` + `zwp_linux_dmabuf_v1` v3+ (with optional `wp_viewporter` for cover-crop scaling and multi-monitor sync) or an X11 session with VA-API (`vaPutSurface` fallback).
-- Download `SkyWallpaper-1.2.6-x86_64.AppImage` from the `v1.2.6` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.6-x86_64.AppImage && ./SkyWallpaper-1.2.6-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
+- Download `SkyWallpaper-1.2.7-x86_64.AppImage` from the `v1.2.7` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.7-x86_64.AppImage && ./SkyWallpaper-1.2.7-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
 - Run [`linux/install.sh`](linux/install.sh) (`--codecs`) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`. See [`linux/README.md`](linux/README.md).
 
 ## Installation
 
-1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.6-setup.exe`.
+1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.7-setup.exe`.
 2. Run the installer. It does **not** require administrator rights and installs under your own user profile.
 3. Launch **Sky Wallpaper** from the Start menu (or let the installer's finish screen launch it for you).
 4. Go to **Library → Add video...**, pick a video file from your PC.
@@ -126,7 +133,7 @@ The architecture that gets Sky Wallpaper's memory down to single-digit megabytes
 2. **The player is a dedicated, minimal process.** `rwp-player` does nothing except read the converted video, decode it with the GPU through Direct3D 11 / DXVA, and present the decoded frames (see [Display paths and fallback](#display-paths-and-fallback)) — no browser engine, no scripting runtime, no general-purpose UI toolkit loaded into that process.
 3. **The Studio UI is a separate process.** The window you interact with to manage your library and settings is a different process from the one actually rendering your wallpaper. You can close the Studio window to get it out of your way, and the wallpaper keeps playing from the lightweight player process alone.
 4. **Decoding is GPU-accelerated**, so the CPU and system RAM aren't doing the heavy lifting of video decode — that work happens on dedicated hardware on your GPU, which is also why CPU usage stays low (around 1% in Task Manager during testing) even while actively playing video.
-5. **Smart Efficiency mode & trimming.** `rwp-player` enables Windows EcoQoS (`ProcessPowerThrottling`) when idle, paused, or playing at ≤ 60 FPS (and turns it off at 120 / 240 FPS for smoother pacing), uses a compact 32 KB read buffer, keeps its frame buffer ready for instant resume after pausing, and compacts/trims its working set after the first loop or whenever private working set reaches 5 MB.
+5. **Smart Efficiency mode & trimming.** `rwp-player` enables Windows EcoQoS (`ProcessPowerThrottling`) when idle, paused, or playing at ≤ 60 FPS (and turns it off at 120 / 240 FPS for smoother pacing), uses a compact 16 KB read buffer, keeps its frame buffer ready for instant resume after pausing, and compacts/trims its working set after the first loop or whenever private working set reaches 5 MB.
 
 ## Display paths and fallback
 
@@ -151,7 +158,7 @@ The fallback has not yet been confirmed on the affected hardware. `%LOCALAPPDATA
 
 ## Building from source
 
-The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.6.zip` on the [Releases](../../releases) page) and directly in this repository.
+The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.7.zip` on the [Releases](../../releases) page) and directly in this repository.
 
 Requirements:
 - [Rust](https://www.rust-lang.org/) (stable toolchain, 2021 edition), installed via `rustup`.
@@ -168,7 +175,7 @@ This produces `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` under `
 ```powershell
 $bin  = (Resolve-Path "target\release").Path
 $icon = (Resolve-Path "crates\rwp-studio\sky.ico").Path
-$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.6-setup.exe"
+$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.7-setup.exe"
 & "C:\Program Files (x86)\NSIS\makensis.exe" "-DBIN=$bin" "-DICON=$icon" "-DOUT=$out" installer\sky-wallpaper.nsi
 ```
 
@@ -190,6 +197,8 @@ See [How the low memory usage works](#how-the-low-memory-usage-works) above — 
 Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
+
+**Shipped in 1.2.7:** Studio status watcher only redraws when player state changes (plus one settle frame after startup) for zero idle redraw CPU; lazy visible-only sample thumbnails (16-entry LRU) and avatars (160x160 cap, 16-entry LRU); 64x64 title-bar logo; precomputed library card keys/tooltips, off-screen card paint skipping, zero-clone backdrop/profile rendering; updated version metadata to 1.2.7.
 
 **Shipped in 1.2.6:** bounded LRU thumbnail cache in Studio with downscaled 640×360 thumbnails, visible-only loading and immediate texture cleanup on eviction/delete (fixes RAM climbing and jumping with large libraries); separate selected-video backdrop texture and online sample thumbnail cache; lower player memory (16 KB read buffer, stack header read, reused IPC buffers, cached executable path, lazy frame buffer); updated executable version metadata to 1.2.6.
 
