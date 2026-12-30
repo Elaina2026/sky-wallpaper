@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Chtholly from SukaSuka",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0efe808c.mp4",
+      "sha256": "a99397aa2398dd71a16c415fdae9072fc85499eadfc5f1754f2a82726c57f30d",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "meophatsang",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/0efe808c.jpg"
+    },
+    {
       "name": "last-train-to-eden-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/2f88517c.mp4",
       "sha256": "7aabcdec99d04026088f2e843acf52b5545e06068ce5ce2a4549a733a27be689",
