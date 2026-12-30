@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "last-train-to-eden-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/2f88517c.mp4",
+      "sha256": "7aabcdec99d04026088f2e843acf52b5545e06068ce5ce2a4549a733a27be689",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "vietdung12062010-art",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/2f88517c.jpg"
+    },
+    {
       "name": "reze sunset serenity chainsaw man moewalls",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/3fdf51c6.mp4",
       "sha256": "abb34b8b5ae095d1dfb9babf27822f9baa50e7ce26fa458acf6c91744465c5c8",
