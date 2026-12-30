@@ -27,7 +27,7 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 | Studio open - library with 80 videos | **~80 MB** | ~116 MB | 36 MB dedicated + 13 MB shared |
 | Studio open - Samples tab (59 samples) | **~85-88 MB** | ~127-132 MB | 30-37 MB dedicated + 9-13 MB shared |
 | UI closed - background player only, idle/paused | **under 5 MB** (~0.1-1.3 MB measured) | ~0.4-3.6 MB | - |
-| UI closed - background player playing 4K H.265 wallpaper | **~11.5 MB** | ~21 MB | ~80 MB dedicated + 9.5 MB shared |
+| UI closed - background player playing 4K H.265 wallpaper | **~4.5 MB** | 6 MB | ~80 MB dedicated + 9.5 MB shared |
 | Studio closed | **0 MB** (process exits) | 0 MB | - |
 
 - **Why "commit" can look huge:** commit / private bytes (for example ~105-132 MB while Studio is open, or ~178-186 MB for the idle background player) is virtual memory Windows has reserved and promised, not physical RAM in use. Pages that are never touched are not loaded into RAM. The real usage is the Memory column above.
