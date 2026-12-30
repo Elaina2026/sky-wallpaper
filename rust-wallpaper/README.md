@@ -19,8 +19,21 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 
 ## What's new in 1.2.7
 
-- **Studio stays idle at zero redraw cost:** the status watcher now wakes Studio and redraws only when the player state actually changes, instead of repainting once per second while idle. One short timed settle frame (~1.5 s after the first frame) lets the graphics driver release the startup buffers, so idle Studio still settles to the full low-memory state (~105 MB committed, ~71 MB private working set, ~9 MB GPU shared) with no periodic CPU usage.
-- **Lighter Samples tab:** sample thumbnails and author avatars are fetched and decoded only for cards near the viewport. Sample thumbnails are bounded by a 16-entry texture LRU (compressed bytes stay cached for instant scroll-back); avatars are downscaled to at most 160x160 (GitHub identicons are 420x420) and kept in a separate 16-entry LRU. In a 59-sample test the Samples tab settles around 110-117 MB committed memory and 26-30 MB GPU dedicated memory (down from ~165 MB / ~62 MB in 1.2.6), and stops redrawing once loaded.
+**Real RAM, not "commit".** All RAM numbers below are physical RAM actually in use - the **Memory** column in Task Manager (private working set) - not the virtual "commit" / "private bytes" figure. VRAM (GPU dedicated/shared) is reported separately and is not counted as RAM. Closing the Studio window (UI off) exits the Studio process completely; only the small background player stays.
+
+| What is running | Real RAM (Task Manager Memory column) | Total working set (incl. shared DLLs) | VRAM / GPU (not RAM) |
+|---|---|---|---|
+| Studio open - idle, empty library | **~70-71 MB** | ~107 MB | 26 MB dedicated + 9 MB shared |
+| Studio open - library with 80 videos | **~80 MB** | ~116 MB | 36 MB dedicated + 13 MB shared |
+| Studio open - Samples tab (59 samples) | **~85-88 MB** | ~127-132 MB | 30-37 MB dedicated + 9-13 MB shared |
+| UI closed - background player only, idle/paused | **under 5 MB** (~0.1-1.3 MB measured) | ~0.4-3.6 MB | - |
+| UI closed - background player playing 4K H.265 wallpaper | **~11.5 MB** | ~21 MB | ~80 MB dedicated + 9.5 MB shared |
+| Studio closed | **0 MB** (process exits) | 0 MB | - |
+
+- **Why "commit" can look huge:** commit / private bytes (for example ~105-132 MB while Studio is open, or ~178-186 MB for the idle background player) is virtual memory Windows has reserved and promised, not physical RAM in use. Pages that are never touched are not loaded into RAM. The real usage is the Memory column above.
+- **Background engine with the UI off:** the player alone stays under 5 MB in Task Manager's Memory column when idle or paused (typically ~1-3 MB; ~0.1-1.3 MB private working set measured here), and uses about 11.5 MB while playing a 4K H.265 wallpaper - the rest is VRAM, not RAM.
+- **Studio stays idle at zero redraw cost:** the status watcher now wakes Studio and redraws only when the player state actually changes, instead of repainting once per second while idle. One short timed settle frame (~1.5 s after the first frame) lets the graphics driver release the startup buffers, so idle Studio settles to ~70-71 MB real RAM (~107 MB working set including shared DLLs, ~9 MB GPU shared) with no periodic CPU usage.
+- **Lighter Samples tab:** sample thumbnails and author avatars are fetched and decoded only for cards near the viewport. Sample thumbnails are bounded by a 16-entry texture LRU (compressed bytes stay cached for instant scroll-back); avatars are downscaled to at most 160x160 (GitHub identicons are 420x420) and kept in a separate 16-entry LRU. In a 59-sample test the Samples tab settles at ~85-88 MB real RAM (down from ~105 MB in 1.2.6) and ~30-37 MB GPU dedicated memory (down from ~62 MB), and stops redrawing once loaded.
 - **Lower Studio UI overhead:** the title-bar logo uses a 64x64 downsample instead of the 256x256 source, library card keys and tooltip lines are precomputed once, off-screen library and sample cards skip painting and hover work, the backdrop borrows its texture handle instead of cloning it every frame, and the profile view no longer clones profile data each frame.
 - **Version metadata:** updated `FileVersion` / `ProductVersion` (and numeric `FILEVERSION` / `PRODUCTVERSION`) for `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` to 1.2.7.
 
@@ -70,11 +83,11 @@ Sky Wallpaper's background player is a minimal, purpose-built Win32 process buil
 |---|---|
 | Wallpaper Engine | ~20–60 MB |
 | Lively Wallpaper | ~150–330 MB |
-| **Sky Wallpaper** | **~2–5 MB** |
+| **Sky Wallpaper** | **under 5 MB idle/paused (~0.1-3.6 MB); ~11.5 MB while playing 4K H.265 (VRAM not counted)** |
 
 Notes on that table:
 - The Wallpaper Engine / Lively figures are commonly reported public numbers for those apps, not measured side-by-side on the identical machine in this repo — treat them as context for scale, not a controlled lab benchmark.
-- The Sky Wallpaper number was measured on one developer machine with a few test videos (typically about 2–5 MB with Efficiency mode / automatic trimming enabled). It has not yet been measured across many machines or at every resolution and frame rate.
+- Sky Wallpaper figures are physical RAM in Task Manager's Memory column (private working set) with the Studio UI closed; the virtual commit figure (~178 MB for the idle player) is reserved virtual memory, not RAM in use. Idle/paused is under 5 MB (measured ~0.1-1.3 MB private working set, ~0.4-3.6 MB total working set); playing a 4K H.265 wallpaper uses ~11.5 MB RAM plus ~80 MB of GPU VRAM. Measured on one Windows 11 x64 machine; actual values vary with resolution, frame rate and driver.
 
 ## Features
 
@@ -198,7 +211,7 @@ Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
 
-**Shipped in 1.2.7:** Studio status watcher only redraws when player state changes (plus one settle frame after startup) for zero idle redraw CPU; lazy visible-only sample thumbnails (16-entry LRU) and avatars (160x160 cap, 16-entry LRU); 64x64 title-bar logo; precomputed library card keys/tooltips, off-screen card paint skipping, zero-clone backdrop/profile rendering; updated version metadata to 1.2.7.
+**Shipped in 1.2.7:** Studio status watcher only redraws when player state changes (plus one settle frame after startup) for zero idle redraw CPU; real RAM (Task Manager Memory column) settles at ~70-71 MB for idle Studio and ~85-88 MB on the Samples tab (down from ~105 MB in 1.2.6), while the background player alone stays under 5 MB when idle/paused and ~11.5 MB playing 4K H.265 (VRAM not counted; "commit" is virtual memory only); lazy visible-only sample thumbnails (16-entry LRU) and avatars (160x160 cap, 16-entry LRU); 64x64 title-bar logo; precomputed library card keys/tooltips, off-screen card paint skipping, zero-clone backdrop/profile rendering; updated version metadata to 1.2.7.
 
 **Shipped in 1.2.6:** bounded LRU thumbnail cache in Studio with downscaled 640×360 thumbnails, visible-only loading and immediate texture cleanup on eviction/delete (fixes RAM climbing and jumping with large libraries); separate selected-video backdrop texture and online sample thumbnail cache; lower player memory (16 KB read buffer, stack header read, reused IPC buffers, cached executable path, lazy frame buffer); updated executable version metadata to 1.2.6.
 
