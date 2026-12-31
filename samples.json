@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "chen-zixi-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/3445d9a7.mp4",
+      "sha256": "595b64cebe655860ffb599dd21b018882fedaf99b3d7b2c0b3404536f4a6d163",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "nghiahacker",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/3445d9a7.jpg"
+    },
+    {
       "name": "pixel girl lofi by xAyuYuki",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a15c3969.mp4",
       "sha256": "d55ebc99738e067ba64aa4d8e696bdfabcdb83c79e52493b027530863631502b",
