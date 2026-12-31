@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Nanako Miku",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/75a6b709.mp4",
+      "sha256": "fd83f325a0db806e7e80d806e20910229f5a44f18602664a9d7ae947eb7937c2",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "vinh123iT",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/75a6b709.jpg"
+    },
+    {
       "name": "midnight-eyes",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/71ab7d1f.mp4",
       "sha256": "3507a7143ceb05ad7e1f3f4a9ec247f0a03703bea1915e89559f380202668f43",
