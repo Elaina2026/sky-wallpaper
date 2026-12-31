@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "sunflower-girl-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/469175e1.mp4",
+      "sha256": "d7b62c9e95dbae3367b0ec014fb0e5463f0a0f324363667dd221acc18c4538fb",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "nghiahacker",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/469175e1.jpg"
+    },
+    {
       "name": "girl-ame-17-1920x1080p",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/4e0bb4e4.mp4",
       "sha256": "4cd46871e3889cf444a4913a4dc3a57c2302e9a69785d72bdc2afaf80f288e00",
