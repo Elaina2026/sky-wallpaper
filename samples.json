@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Furina",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/26b1cf3c.mp4",
+      "sha256": "dcac7cb0dcef99fcf6186294f2ed87dbdc6c19ebb339d06d8cdbcf735379935b",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "mtrissssssss",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/26b1cf3c.jpg"
+    },
+    {
       "name": "Funina green",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/d9ac9f56.mp4",
       "sha256": "b34bc90b0555421a0d801f5cab533b8fec147d351e4b161408ba4f662e23d69e",
