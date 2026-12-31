@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "sachiro-dark-nights-3840x2160",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/1cfbd81e.mp4",
+      "sha256": "935550c4275bf7362bb3bce9dc9a44ab3d8207828252dc80160d94d1c014a89c",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "nghiahacker",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/1cfbd81e.jpg"
+    },
+    {
       "name": "2HGb6FVskPHMgIRQktBhiUb880VTs10RttKK",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/d38de969.mp4",
       "sha256": "266ead860a50199cbbdfb7d187f8910bec80f9cec85e10d214c46699f629a111",
