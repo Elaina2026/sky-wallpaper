@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "lamia-punishing-gray-raven-1920x1080",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/9b49fca6.mp4",
+      "sha256": "7d130c61fe20af1f668046c49ced8557d1ccf5d21c54810e5cd98fd55051fcad",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "tunglamrpiosbmicf",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/9b49fca6.jpg"
+    },
+    {
       "name": "hush-valorant-1920x1080",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/42eff8c9.mp4",
       "sha256": "533a4c4716d5866111e76c3829b060cbc5da5f511b0bf3957afb79e05cc518db",
