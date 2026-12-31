@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "girl-ame-17-1920x1080p",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/4e0bb4e4.mp4",
+      "sha256": "4cd46871e3889cf444a4913a4dc3a57c2302e9a69785d72bdc2afaf80f288e00",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "duongpmtri-cell",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/4e0bb4e4.jpg"
+    },
+    {
       "name": "violet-evergarden-blue-eyes-in-amber-light-1920x1080",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/28f261ce.mp4",
       "sha256": "a1e9009786a41dd2f7e0383c511ec305fec9eb824cb46d1d0f6327b36a927994",
