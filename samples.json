@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Blue-Eyes-Gojo-2560x1440",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/be546ef7.mp4",
+      "sha256": "d36a9efd904ff5c7a477396e4644cb970eecc6ee538a3c04cff2e29670e077a4",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "HwiDev",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/be546ef7.jpg"
+    },
+    {
       "name": "chen-zixi-3840x2160",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/3445d9a7.mp4",
       "sha256": "595b64cebe655860ffb599dd21b018882fedaf99b3d7b2c0b3404536f4a6d163",
