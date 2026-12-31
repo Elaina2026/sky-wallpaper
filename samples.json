@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Funina green",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/d9ac9f56.mp4",
+      "sha256": "b34bc90b0555421a0d801f5cab533b8fec147d351e4b161408ba4f662e23d69e",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "mtrissssssss",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/d9ac9f56.jpg"
+    },
+    {
       "name": "Blue-Eyes-Gojo-2560x1440",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/be546ef7.mp4",
       "sha256": "d36a9efd904ff5c7a477396e4644cb970eecc6ee538a3c04cff2e29670e077a4",
