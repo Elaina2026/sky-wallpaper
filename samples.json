@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "midnight-eyes",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/71ab7d1f.mp4",
+      "sha256": "3507a7143ceb05ad7e1f3f4a9ec247f0a03703bea1915e89559f380202668f43",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "sebasandres1213",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/71ab7d1f.jpg"
+    },
+    {
       "name": "Furina",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/26b1cf3c.mp4",
       "sha256": "dcac7cb0dcef99fcf6186294f2ed87dbdc6c19ebb339d06d8cdbcf735379935b",
