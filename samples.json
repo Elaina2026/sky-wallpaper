@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "hush-valorant-1920x1080",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/42eff8c9.mp4",
+      "sha256": "533a4c4716d5866111e76c3829b060cbc5da5f511b0bf3957afb79e05cc518db",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "henrystruong120",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/42eff8c9.jpg"
+    },
+    {
       "name": "Nanako Miku",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/75a6b709.mp4",
       "sha256": "fd83f325a0db806e7e80d806e20910229f5a44f18602664a9d7ae947eb7937c2",
