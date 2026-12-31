@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "Vegeta-Dragon-Ball",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/fd7351d6.mp4",
+      "sha256": "b2964f892a8777ee3cd91c17d82d0e4951fb58998dafd70c8e6b27481cf09d5f",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "HwiDev",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/fd7351d6.jpg"
+    },
+    {
       "name": "mylivewallpapers-com-Vegeta-Dragon-Ball",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/2d8f2d42.mp4",
       "sha256": "b2964f892a8777ee3cd91c17d82d0e4951fb58998dafd70c8e6b27481cf09d5f",
