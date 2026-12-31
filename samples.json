@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "pixel girl lofi by xAyuYuki",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a15c3969.mp4",
+      "sha256": "d55ebc99738e067ba64aa4d8e696bdfabcdb83c79e52493b027530863631502b",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "Ayu2207",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a15c3969.jpg"
+    },
+    {
       "name": "Vegeta-Dragon-Ball",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/fd7351d6.mp4",
       "sha256": "b2964f892a8777ee3cd91c17d82d0e4951fb58998dafd70c8e6b27481cf09d5f",
