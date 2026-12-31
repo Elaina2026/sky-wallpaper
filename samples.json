@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "reze smile",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a429be9c.mp4",
+      "sha256": "31e42809d0c3b7c90e9ac71331799f7cdf2951cd325ea0c04fc7b6914a3ae15c",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "Arigatosee",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a429be9c.jpg"
+    },
+    {
       "name": "lamia-punishing-gray-raven-1920x1080",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/9b49fca6.mp4",
       "sha256": "7d130c61fe20af1f668046c49ced8557d1ccf5d21c54810e5cd98fd55051fcad",
