@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "hiyuki-moonlit-blade-1920x1080",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/10d3d2b1.mp4",
+      "sha256": "3b75e72ef95246bec0f4209dc1a409f12d03ffbc8e39c591ed32b8abde8839ab",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "mn9924",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/10d3d2b1.jpg"
+    },
+    {
       "name": "hiyuki wuthering waves sakura",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c4dd6feb.mp4",
       "sha256": "6bf5c064f0fbbf1d7087f89f33bc52b20f702043919b0b96059db719f2f430ac",
