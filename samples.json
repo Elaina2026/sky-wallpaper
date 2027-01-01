@@ -1,6 +1,14 @@
 {
   "samples": [
     {
+      "name": "hiyuki wuthering waves sakura",
+      "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c4dd6feb.mp4",
+      "sha256": "6bf5c064f0fbbf1d7087f89f33bc52b20f702043919b0b96059db719f2f430ac",
+      "license": "Người đăng chịu trách nhiệm",
+      "author": "qrunalwyssleep",
+      "thumb": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/c4dd6feb.jpg"
+    },
+    {
       "name": "reze smile",
       "url": "https://github.com/HordSky/sky-wallpaper/releases/download/samples/a429be9c.mp4",
       "sha256": "31e42809d0c3b7c90e9ac71331799f7cdf2951cd325ea0c04fc7b6914a3ae15c",
