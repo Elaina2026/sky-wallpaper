@@ -5,10 +5,6 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 ## Table of contents
 
 - [What's new in 1.2.11](#whats-new-in-1211)
-- [What's new in 1.2.10](#whats-new-in-1210)
-- [What's new in 1.2.9](#whats-new-in-129)
-- [What's new in 1.2.8](#whats-new-in-128)
-- [What's new in 1.2.7](#whats-new-in-127)
 - [Why Sky Wallpaper](#why-sky-wallpaper)
 - [Features](#features)
 - [System requirements](#system-requirements)
