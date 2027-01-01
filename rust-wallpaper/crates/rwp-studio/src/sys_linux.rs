@@ -10,6 +10,10 @@ pub fn acquire_single_instance() -> bool {
     true
 }
 
+pub fn apply_window_theme(_is_dark: bool, _header_bg: [u8; 3], _text_color: [u8; 3]) -> bool {
+    true
+}
+
 pub fn player_exe() -> PathBuf {
     std::env::current_exe()
         .map(|p| p.with_file_name("rwp-player"))

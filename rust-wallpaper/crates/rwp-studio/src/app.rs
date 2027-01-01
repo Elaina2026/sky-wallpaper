@@ -162,6 +162,8 @@ pub struct StudioApp {
     title_controls_rect: egui::Rect,
     /// Ghi nhớ chế độ 1 hàng / 2 hàng của thanh tiêu đề để tránh dao động qua lại.
     header_one_row: bool,
+    /// Đã đồng bộ màu thanh tiêu đề gốc Windows (DWM) cho palette hiện tại hay chưa.
+    win_theme_applied: bool,
     tx: Sender<UiMsg>,
     rx: Receiver<UiMsg>,
     /// Mốc vẽ thêm một khung sau khung đầu để driver nhả buffer tạm.
@@ -187,6 +189,8 @@ const ICON_UI_W: u32 = 64;
 const ICON_UI_H: u32 = 64;
 const TITLE_BTN_W: f32 = 36.0;
 const TITLE_BTN_H: f32 = 30.0;
+/// Windows dùng khung cửa sổ gốc để tránh lỗi lệch bề mặt OpenGL 23px (che taskbar / lệch chuột) trên Win10 + Intel HD.
+const NATIVE_FRAME: bool = cfg!(windows);
 
 #[derive(Default)]
 struct Person {
@@ -676,6 +680,7 @@ impl StudioApp {
             updating: false,
             title_controls_rect: egui::Rect::NOTHING,
             header_one_row: false,
+            win_theme_applied: false,
             tx,
             rx,
             settle_until: None,
@@ -692,6 +697,15 @@ impl StudioApp {
             self.palette = next;
             self.applied_palette = Some(next);
             theme::apply_visuals(ctx, &next);
+            self.win_theme_applied = false;
+        }
+        if !self.win_theme_applied {
+            let p = self.palette;
+            self.win_theme_applied = crate::sys::apply_window_theme(
+                p.is_dark,
+                [p.header_bg.r(), p.header_bg.g(), p.header_bg.b()],
+                [p.text.r(), p.text.g(), p.text.b()],
+            );
         }
     }
 
@@ -2692,17 +2706,19 @@ impl StudioApp {
         let total = ui.max_rect().width();
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // Bắt kéo/nhấn đúp trên vùng trống phía sau nút bấm (bỏ qua cụm nút điều khiển góc phải).
-        let over_controls = ui
-            .input(|i| i.pointer.hover_pos())
-            .is_some_and(|pos| self.title_controls_rect.expand(2.0).contains(pos));
-        if !over_controls {
-            let drag_area = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2((total - 156.0).max(0.0), 42.0));
-            let drag = ui.interact(drag_area, egui::Id::unique("title_drag"), egui::Sense::click_and_drag());
-            if drag.double_clicked() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-            } else if drag.drag_started() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        // Bắt kéo/nhấn đúp trên vùng trống phía sau nút bấm (chỉ dùng cho khung tùy biến trên Linux).
+        if !NATIVE_FRAME {
+            let over_controls = ui
+                .input(|i| i.pointer.hover_pos())
+                .is_some_and(|pos| self.title_controls_rect.expand(2.0).contains(pos));
+            if !over_controls {
+                let drag_area = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2((total - 156.0).max(0.0), 42.0));
+                let drag = ui.interact(drag_area, egui::Id::unique("title_drag"), egui::Sense::click_and_drag());
+                if drag.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                } else if drag.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
             }
         }
 
@@ -2742,31 +2758,41 @@ impl StudioApp {
                 new_tabs_w = self.ui_tabs(ui);
             }
 
-            // Góc phải: ghim nút Đóng / Phóng to / Thu nhỏ TRƯỚC tiên để không bao giờ bị đẩy mất khỏi màn hình.
+            // Góc phải: trên Linux ghim Đóng / Phóng to / Thu nhỏ trước; trên Windows dùng cụm nút gốc của hệ điều hành.
             let mut right_min_x = ui.max_rect().right();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                let r_close = title_icon_button(ui, &p, WindowIcon::Close, &tr("Đóng"), true);
-                if r_close.clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                if !NATIVE_FRAME {
+                    let r_close = title_icon_button(ui, &p, WindowIcon::Close, &tr("Đóng"), true);
+                    if r_close.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    let max_icon = if maximized { WindowIcon::Restore } else { WindowIcon::Maximize };
+                    let max_tip = if maximized { tr("Khôi phục") } else { tr("Phóng to") };
+                    let r_max = title_icon_button(ui, &p, max_icon, &max_tip, false);
+                    if r_max.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                    let r_min = title_icon_button(ui, &p, WindowIcon::Minimize, &tr("Thu nhỏ"), false);
+                    if r_min.clicked() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    }
+                    let theme_icon = if p.is_dark { WindowIcon::Sun } else { WindowIcon::Moon };
+                    let r_theme = title_icon_button(ui, &p, theme_icon, &tr("Chuyển nhanh chế độ Sáng / Tối"), false);
+                    if r_theme.clicked() {
+                        self.toggle_dark_light(&ctx);
+                    }
+                    self.title_controls_rect = r_close.rect.union(r_max.rect).union(r_min.rect).union(r_theme.rect);
+                    right_min_x = self.title_controls_rect.left();
+                } else {
+                    let theme_icon = if p.is_dark { WindowIcon::Sun } else { WindowIcon::Moon };
+                    let r_theme = title_icon_button(ui, &p, theme_icon, &tr("Chuyển nhanh chế độ Sáng / Tối"), false);
+                    if r_theme.clicked() {
+                        self.toggle_dark_light(&ctx);
+                    }
+                    self.title_controls_rect = r_theme.rect;
+                    right_min_x = r_theme.rect.left();
                 }
-                let max_icon = if maximized { WindowIcon::Restore } else { WindowIcon::Maximize };
-                let max_tip = if maximized { tr("Khôi phục") } else { tr("Phóng to") };
-                let r_max = title_icon_button(ui, &p, max_icon, &max_tip, false);
-                if r_max.clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                }
-                let r_min = title_icon_button(ui, &p, WindowIcon::Minimize, &tr("Thu nhỏ"), false);
-                if r_min.clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-                let theme_icon = if p.is_dark { WindowIcon::Sun } else { WindowIcon::Moon };
-                let r_theme = title_icon_button(ui, &p, theme_icon, &tr("Chuyển nhanh chế độ Sáng / Tối"), false);
-                if r_theme.clicked() {
-                    self.toggle_dark_light(&ctx);
-                }
-                self.title_controls_rect = r_close.rect.union(r_max.rect).union(r_min.rect).union(r_theme.rect);
-                right_min_x = self.title_controls_rect.left();
 
                 ui.add_space(4.0);
                 let can_add = self.job.is_none() && !self.picking && !self.busy;
@@ -2818,7 +2844,9 @@ impl eframe::App for StudioApp {
         self.drain_messages(&ctx);
         self.sync_theme(&ctx);
         self.paint_backdrop(ui);
-        resize_edges(ui, self.title_controls_rect);
+        if !NATIVE_FRAME {
+            resize_edges(ui, self.title_controls_rect);
+        }
 
         let p = self.palette;
         let header_frame = egui::Frame::new()

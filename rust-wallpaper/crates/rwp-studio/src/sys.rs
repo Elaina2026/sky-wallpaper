@@ -8,6 +8,7 @@ use windows::core::{w, HSTRING, PCWSTR};
 use windows::Storage::StorageFile;
 use windows::System::UserProfile::LockScreen;
 use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
@@ -15,7 +16,8 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_OK, SW_RESTORE, SW_SHOWNORMAL,
+    FindWindowW, GetWindowThreadProcessId, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_OK,
+    SW_RESTORE, SW_SHOWNORMAL,
 };
 
 pub const WINDOW_TITLE: &str = "Sky Wallpaper";
@@ -41,6 +43,48 @@ pub fn acquire_single_instance() -> bool {
         }
     }
     true
+}
+
+/// Đồng bộ màu Dark / Light cho thanh tiêu đề gốc của Windows (Win10 1809+ / Win11).
+/// Trả về `true` nếu tìm thấy đúng cửa sổ của tiến trình hiện tại và đã áp dụng.
+pub fn apply_window_theme(is_dark: bool, header_bg: [u8; 3], text_color: [u8; 3]) -> bool {
+    let title = wide(WINDOW_TITLE);
+    unsafe {
+        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) else {
+            return false;
+        };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid != std::process::id() {
+            return false;
+        }
+        let dark: i32 = i32::from(is_dark);
+        let dark_ptr = &dark as *const i32 as *const std::ffi::c_void;
+        let dark_len = std::mem::size_of::<i32>() as u32;
+        // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 2004+ / Win11), fallback 19 (Win10 1809-1909).
+        if DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(20), dark_ptr, dark_len).is_err() {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(19), dark_ptr, dark_len);
+        }
+        // Win11: đồng bộ màu nền & chữ thanh tiêu đề theo theme của Studio (bỏ qua nếu Win10 không hỗ trợ).
+        let colorref = |rgb: [u8; 3]| -> u32 {
+            u32::from(rgb[0]) | (u32::from(rgb[1]) << 8) | (u32::from(rgb[2]) << 16)
+        };
+        let cap = colorref(header_bg);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(35),
+            &cap as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        let txt = colorref(text_color);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(36),
+            &txt as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+        true
+    }
 }
 
 pub fn player_exe() -> PathBuf {

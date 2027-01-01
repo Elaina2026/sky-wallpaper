@@ -18,12 +18,12 @@ fn main() {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title(sys::WINDOW_TITLE)
             .with_icon(eframe::egui::IconData { rgba: include_bytes!("../icon.rgba").to_vec(), width: 256, height: 256 })
-            .with_inner_size([960.0, 680.0])
-            .with_min_inner_size([680.0, 560.0])
+            .with_inner_size([960.0, 640.0])
+            .with_min_inner_size([680.0, 520.0])
             .with_minimize_button(true)
             .with_maximize_button(true)
             .with_close_button(true)
-            .with_decorations(false)
+            .with_decorations(cfg!(windows))
             .with_transparent(false),
         ..Default::default()
     };
