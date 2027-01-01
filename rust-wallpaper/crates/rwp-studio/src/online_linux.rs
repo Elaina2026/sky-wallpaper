@@ -260,8 +260,12 @@ fn refresh_if_rotated(old: &str) -> Result<Option<String>, String> {
     Ok((t != old).then_some(t))
 }
 
+pub fn is_auth_expired_error(e: &str) -> bool {
+    e.contains("Cần đăng nhập GitHub lại") || e.contains("Please sign in to GitHub again")
+}
+
 fn server_auth_msg(e: String) -> String {
-    if e.contains("Cần đăng nhập GitHub lại") {
+    if is_auth_expired_error(&e) {
         "GitHub could not confirm the sign-in, please try again".into()
     } else {
         e
@@ -272,7 +276,7 @@ fn server_auth_msg(e: String) -> String {
 /// after the last check), refresh and retry once instead of signing the user out.
 fn with_token_retry<T>(token: &str, call: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     match call(token) {
-        Err(e) if e.contains("Cần đăng nhập GitHub lại") => {
+        Err(e) if is_auth_expired_error(&e) => {
             let Some(t) = refresh_if_rotated(token)? else {
                 return Err(server_auth_msg(e));
             };
@@ -299,7 +303,8 @@ pub fn login(show: impl FnOnce(String)) -> Result<String, String> {
         if let Some(token) = t.access_token {
             let name = user_name(&token)?;
             store_token(&token, &t.refresh_token.unwrap_or_default())?;
-            let _ = std::fs::write(user_file(), &name);
+            let _ = std::fs::create_dir_all(paths::data_dir());
+            std::fs::write(user_file(), &name).map_err(|e| e.to_string())?;
             return Ok(name);
         }
         match t.error.as_deref() {
@@ -343,17 +348,32 @@ pub fn download_sample(s: &Sample) -> Result<PathBuf, String> {
         return Err("Only GitHub sample URLs are allowed".into());
     }
     let safe: String = s.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).take(60).collect();
+    let safe = safe.trim_matches([' ', '.']);
+    let safe = if safe.is_empty() { "sample" } else { safe };
     let to = paths::data_dir().join("samples").join(format!("{safe}.mp4"));
+    let tmp = paths::data_dir().join("samples").join(format!("{safe}.mp4.part"));
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let data = curl_get(&s.url, None)?;
-    std::fs::write(&to, data).map_err(|e| e.to_string())?;
-    let hex = sha256_file(&to)?;
+    let out = Command::new("curl")
+        .args(["-fsSL", "--max-time", "300", "-A", "sky-wallpaper", "-o"])
+        .arg(&tmp)
+        .arg(&s.url)
+        .output()
+        .map_err(|e| format!("curl not found: {e}"))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("HTTP error ({})", String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    let hex = sha256_file(&tmp)?;
     if !hex.eq_ignore_ascii_case(s.sha256.trim()) {
-        let _ = std::fs::remove_file(&to);
+        let _ = std::fs::remove_file(&tmp);
         return Err("SHA-256 mismatch".into());
     }
+    std::fs::rename(&tmp, &to).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
     Ok(to)
 }
 
@@ -526,7 +546,8 @@ pub fn save_likes(login: &str, mine: &std::collections::HashSet<String>) {
 }
 
 pub fn sample_id(url: &str) -> &str {
-    url.rsplit('/').next().unwrap_or_default().trim_end_matches(".mp4")
+    let last = url.rsplit('/').next().unwrap_or_default();
+    last.strip_suffix(".mp4").unwrap_or(last)
 }
 
 fn downloads_file() -> PathBuf {

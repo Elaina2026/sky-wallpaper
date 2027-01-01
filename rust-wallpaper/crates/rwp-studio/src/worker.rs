@@ -210,10 +210,32 @@ pub fn stop_and_unload() -> Result<(), String> {
     }
 }
 
+/// Chuẩn hóa đường dẫn để so sánh chính xác dù khác dấu gạch chéo, tiền tố `\\?\` hay hoa/thường trên Windows.
+fn normalize_path_key(p: &Path) -> String {
+    let base = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let s = base.to_string_lossy().into_owned();
+    #[cfg(windows)]
+    {
+        return s.trim_start_matches(r"\\?\").replace('/', "\\").to_lowercase();
+    }
+    #[cfg(not(windows))]
+    {
+        s
+    }
+}
+
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
+    a == b || normalize_path_key(a) == normalize_path_key(b)
+}
+
+pub fn is_same_wallpaper(wp: Option<&str>, path: &Path) -> bool {
+    wp.filter(|s| !s.is_empty()).is_some_and(|s| paths_equal(Path::new(s), path))
+}
+
 /// "Bỏ áp dụng": dừng hình nền, nhả file và GPU, xóa `current_wallpaper` để lần khởi động sau không tự nạp lại.
-pub fn unapply_wallpaper(settings: &AppSettings) -> Result<String, String> {
+pub fn unapply_wallpaper() -> Result<String, String> {
     stop_and_unload()?;
-    let mut s = settings.clone();
+    let mut s = AppSettings::load();
     s.current_wallpaper = None;
     s.save().map_err(|e| trf("Không lưu được settings.json: {0}", &[e.to_string()]))?;
     Ok(tr("Đã bỏ áp dụng hình nền, desktop về hình nền Windows."))
@@ -253,28 +275,49 @@ pub fn remove_with_retry(path: &Path) -> Result<(), String> {
     Err(trf("Không xóa được {0}: {1}", &[path.display().to_string(), last]))
 }
 
-pub fn delete_one(path: &Path, settings: &AppSettings) -> Result<String, String> {
-    let is_current = settings.current_wallpaper.as_deref() == Some(&path.to_string_lossy());
-    if is_current {
+pub fn delete_one(path: &Path) -> Result<String, String> {
+    let latest_settings = AppSettings::load();
+    let live_wp = get_status().ok().and_then(|s| s.wallpaper);
+    let saved_match = is_same_wallpaper(latest_settings.current_wallpaper.as_deref(), path);
+    let live_match = is_same_wallpaper(live_wp.as_deref(), path);
+    if saved_match || live_match {
         stop_and_unload()?;
     }
     let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    remove_with_retry(path)?;
-    if is_current {
-        let mut s = settings.clone();
-        s.current_wallpaper = None;
-        let _ = s.save();
+    if let Err(first_err) = remove_with_retry(path) {
+        // Phòng trường hợp rwp-player đang giữ file với đường dẫn khác định dạng hoặc mới nạp qua phím tắt.
+        if live_wp.is_some() && !live_match {
+            let _ = stop_and_unload();
+            remove_with_retry(path)?;
+        } else {
+            return Err(first_err);
+        }
+    }
+    // Chỉ xóa thumbnail sau khi tệp .rwp đã thực sự bị xóa thành công.
+    let _ = std::fs::remove_file(path.with_extension("jpg"));
+    let _ = std::fs::remove_file(rwp_compiler::part_path(path));
+    if saved_match || live_match {
+        let mut s = AppSettings::load();
+        if is_same_wallpaper(s.current_wallpaper.as_deref(), path) {
+            s.current_wallpaper = None;
+            let _ = s.save();
+        }
     }
     Ok(trf("Đã xóa {0} (giải phóng {1})", &[file_label(path), fmt_bytes(size)]))
 }
 
 /// "Xóa hết dữ liệu": dừng hình nền, đợi daemon nhả file, rồi xóa sạch cache.
-pub fn delete_all(settings: &AppSettings) -> Result<String, String> {
-    stop_and_unload()?;
+/// Trả về danh sách tệp `.rwp` đã xóa thành công và thông báo kết quả.
+pub fn delete_all() -> (Vec<PathBuf>, Result<String, String>) {
+    if let Err(e) = stop_and_unload() {
+        return (Vec::new(), Err(e));
+    }
     let mut freed = 0u64;
     let mut count = 0usize;
+    let mut deleted_rwps = Vec::new();
+    let mut errors = Vec::new();
     let mut files: Vec<PathBuf> = paths::list_rwp_files();
-    // Cả file .rwp.part còn sót lại.
+    // Cả file .rwp.part / .rwp.enc.mp4 còn sót lại.
     if let Ok(rd) = std::fs::read_dir(paths::cache_dir()) {
         for e in rd.flatten() {
             let p = e.path();
@@ -284,14 +327,38 @@ pub fn delete_all(settings: &AppSettings) -> Result<String, String> {
         }
     }
     for p in files {
-        freed += std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-        remove_with_retry(&p)?;
-        count += 1;
+        let fsize = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+        let is_rwp = p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rwp"));
+        match remove_with_retry(&p) {
+            Ok(()) => {
+                freed += fsize;
+                count += 1;
+                if is_rwp {
+                    let _ = std::fs::remove_file(p.with_extension("jpg"));
+                    deleted_rwps.push(p);
+                }
+            }
+            Err(err) => errors.push(err),
+        }
     }
-    let mut s = settings.clone();
-    s.current_wallpaper = None;
-    let _ = s.save();
-    Ok(trf("Đã xóa {0} tệp, giải phóng {1}", &[count.to_string(), fmt_bytes(freed)]))
+    let mut s = AppSettings::load();
+    if s.current_wallpaper.as_deref().is_some_and(|cur| {
+        deleted_rwps.iter().any(|p| paths_equal(Path::new(cur), p)) || paths::list_rwp_files().is_empty()
+    }) {
+        s.current_wallpaper = None;
+        let _ = s.save();
+    }
+    let res = if errors.is_empty() {
+        Ok(trf("Đã xóa {0} tệp, giải phóng {1}", &[count.to_string(), fmt_bytes(freed)]))
+    } else if count == 0 {
+        Err(errors.join("\n"))
+    } else {
+        Err(trf(
+            "Đã xóa {0} tệp, giải phóng {1} (lỗi {2})",
+            &[count.to_string(), fmt_bytes(freed), errors.len().to_string()],
+        ))
+    };
+    (deleted_rwps, res)
 }
 
 /// Dọn các file `.part` bị bỏ dở (vd. Studio bị tắt đột ngột khi đang chuyển đổi).
@@ -321,7 +388,8 @@ pub fn output_path_for(input: &Path) -> PathBuf {
         // Tên quá dài làm đường dẫn tệp tạm vượt giới hạn 260 ký tự của Windows.
         .take(60)
         .collect();
-    let stem = stem.trim_end_matches([' ', '.']);
+    let stem = stem.trim_matches([' ', '.']);
+    let stem = if stem.is_empty() { "video" } else { stem };
     let dir = paths::cache_dir();
     let mut p = dir.join(format!("{stem}.rwp"));
     let mut n = 2;
@@ -350,5 +418,40 @@ pub fn fmt_bytes(b: u64) -> String {
         format!("{:.1} MB", f / MB)
     } else {
         format!("{:.0} KB", f / 1024.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_path_handles_dots_and_empty_stem() {
+        let p = output_path_for(Path::new("/tmp/....mp4"));
+        assert_eq!(p.file_stem().and_then(|s| s.to_str()), Some("video"));
+    }
+
+    #[test]
+    fn delete_one_removes_rwp_and_sidecar_jpg() {
+        let dir = std::env::temp_dir().join(format!("rwp_worker_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rwp = dir.join("sample.rwp");
+        let jpg = dir.join("sample.jpg");
+        std::fs::write(&rwp, b"fake").unwrap();
+        std::fs::write(&jpg, b"jpg").unwrap();
+
+        let res = delete_one(&rwp);
+        assert!(res.is_ok(), "unexpected error: {res:?}");
+        assert!(!rwp.exists());
+        assert!(!jpg.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_same_wallpaper_checks_non_empty() {
+        assert!(!is_same_wallpaper(None, Path::new("/a/b.rwp")));
+        assert!(!is_same_wallpaper(Some(""), Path::new("/a/b.rwp")));
+        assert!(is_same_wallpaper(Some("/a/b.rwp"), Path::new("/a/b.rwp")));
     }
 }

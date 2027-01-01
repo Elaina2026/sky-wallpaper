@@ -102,18 +102,19 @@ fn run_command() -> String {
     format!("\"{}\"", player_exe().display())
 }
 
-/// Khóa `Run` có đang bật đúng bản đang cài không. Nếu khóa trỏ đường dẫn cũ
-/// (bản cài cũ / file đã bị xóa) hoặc lệch bản mới cài thì tự sửa lại ngay.
+/// Khóa `Run` có đang bật không (chỉ đọc, không tự ghi Registry).
 pub fn autostart_enabled() -> bool {
+    read_run_value().is_some()
+}
+
+/// Gọi một lần khi khởi động Studio: nếu khóa `Run` đang bật nhưng trỏ sai bản, tự sửa lại.
+pub fn repair_autostart_if_needed() {
     let Some(value) = read_run_value() else {
-        return false;
+        return;
     };
-    let want = run_command();
-    if value == want {
-        return true;
+    if value != run_command() {
+        let _ = set_autostart(true);
     }
-    // Khóa lệch/không còn tồn tại trên đĩa: sửa lại cho đúng bản hiện tại.
-    set_autostart(true).is_ok()
 }
 
 /// Ghi/xóa `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\RustWallpaperPlayer`.

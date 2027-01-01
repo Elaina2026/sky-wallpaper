@@ -291,6 +291,8 @@ pub fn download_sample(s: &Sample) -> Result<PathBuf, String> {
         return Err("Chỉ tải video mẫu từ GitHub".into());
     }
     let safe: String = s.name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).take(60).collect();
+    let safe = safe.trim_matches([' ', '.']);
+    let safe = if safe.is_empty() { "sample" } else { safe };
     download(&s.url, &s.sha256, paths::data_dir().join("samples").join(format!("{safe}.mp4")))
 }
 
@@ -457,8 +459,12 @@ fn refresh_if_rotated(old: &str) -> Result<Option<String>, String> {
     Ok((t != old).then_some(t))
 }
 
+pub fn is_auth_expired_error(e: &str) -> bool {
+    e.contains("Cần đăng nhập GitHub lại") || e.contains("Please sign in to GitHub again")
+}
+
 fn server_auth_msg(e: String) -> String {
-    if e.contains("Cần đăng nhập GitHub lại") {
+    if is_auth_expired_error(&e) {
         "GitHub chưa xác nhận được đăng nhập, thử lại sau".into()
     } else {
         e
@@ -469,7 +475,7 @@ fn server_auth_msg(e: String) -> String {
 /// tra trước) thì làm mới rồi thử lại một lần thay vì đăng xuất người dùng.
 fn with_token_retry<T>(token: &str, call: impl Fn(&str) -> Result<T, String>) -> Result<T, String> {
     match call(token) {
-        Err(e) if e.contains("Cần đăng nhập GitHub lại") => {
+        Err(e) if is_auth_expired_error(&e) => {
             let Some(t) = refresh_if_rotated(token).map_err(|e| format!("Đăng nhập: {e}"))? else {
                 return Err(server_auth_msg(e));
             };
@@ -628,7 +634,8 @@ pub fn save_likes(login: &str, mine: &std::collections::HashSet<String>) {
 
 /// Mã video mẫu = tên tệp mp4 trên Release.
 pub fn sample_id(url: &str) -> &str {
-    url.rsplit('/').next().unwrap_or_default().trim_end_matches(".mp4")
+    let last = url.rsplit('/').next().unwrap_or_default();
+    last.strip_suffix(".mp4").unwrap_or(last)
 }
 
 fn inbox_value(q: serde_json::Value) -> Result<serde_json::Value, String> {

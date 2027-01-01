@@ -45,6 +45,14 @@ pub enum CustomCodec {
     Hevc,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppSettings {
@@ -80,13 +88,17 @@ pub struct AppSettings {
     pub hotkey_next: String,
     /// Phím tắt quay lại hình nền trước đó trong thư viện. Rỗng = tắt.
     pub hotkey_prev: String,
-    /// Màu nền và màu chữ của Studio.
+    /// Chế độ giao diện của Studio: Tối / Sáng / Theo hệ thống.
+    pub theme_mode: ThemeMode,
+    /// Màu nền và màu chữ tùy chỉnh của Studio.
     pub bg_color: [u8; 3],
     pub text_color: [u8; 3],
 }
 
 pub const DEFAULT_BG_COLOR: [u8; 3] = [13, 15, 22];
 pub const DEFAULT_TEXT_COLOR: [u8; 3] = [225, 225, 230];
+pub const DEFAULT_LIGHT_BG_COLOR: [u8; 3] = [242, 244, 248];
+pub const DEFAULT_LIGHT_TEXT_COLOR: [u8; 3] = [20, 24, 34];
 
 impl Default for AppSettings {
     fn default() -> Self {
@@ -107,6 +119,7 @@ impl Default for AppSettings {
             sync_all_monitors: false,
             hotkey_next: "Ctrl+Alt+Right".to_string(),
             hotkey_prev: "Ctrl+Alt+Left".to_string(),
+            theme_mode: ThemeMode::Dark,
             bg_color: DEFAULT_BG_COLOR,
             text_color: DEFAULT_TEXT_COLOR,
         }
@@ -243,5 +256,16 @@ mod tests {
         assert_eq!(s.custom_codec, CustomCodec::Auto);
         assert!(!s.custom_native);
         assert!(!s.sync_all_monitors);
+        assert_eq!(s.theme_mode, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn theme_mode_roundtrip() {
+        for mode in [ThemeMode::Dark, ThemeMode::Light, ThemeMode::System] {
+            let s = AppSettings { theme_mode: mode, ..Default::default() };
+            let json = serde_json::to_string(&s).unwrap();
+            let back: AppSettings = serde_json::from_str(&json).unwrap();
+            assert_eq!(back.theme_mode, mode);
+        }
     }
 }

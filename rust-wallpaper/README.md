@@ -4,6 +4,7 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 
 ## Table of contents
 
+- [What's new in 1.2.8](#whats-new-in-128)
 - [What's new in 1.2.7](#whats-new-in-127)
 - [Why Sky Wallpaper](#why-sky-wallpaper)
 - [Features](#features)
@@ -16,6 +17,14 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 - [FAQ](#faq)
 - [Status / roadmap](#status--roadmap)
 - [License](#license)
+
+## What's new in 1.2.8
+
+- **Window controls fixed:** Minimize, Maximize/Restore, and Close buttons now render as crisp vector icons pinned at the top-right corner with layout hysteresis (never pushed off-screen or replaced by missing glyphs), and top-right `resize_edges` no longer steals Close clicks.
+- **Remove & Delete fixed:** redesigned library cards into vertical layouts with dedicated non-overlapping `Apply` / `In use` / `Remove` / `Delete` footers; `worker::delete_one` now compares normalized paths against both live `StatusInfo.wallpaper` and latest `settings.json`, unloads before removing, and deletes `.jpg` sidecars only after `.rwp` deletion succeeds; `delete_all` reports partial failures and cleans thumbnails per deleted file.
+- **Dark / Light / System theme:** added `ThemeMode` (`Dark`, `Light`, `System`, default `Dark`) in Settings → Appearance plus a quick Sun/Moon toggle in the title bar, new semantic `theme.rs` palette with WCAG-verified contrast, fixed dark `.strong()` headings (`widgets.active.fg_stroke.color`), fixed stuck `override_text_color` on reset, and added 25 translated UI keys across all 15 languages.
+- **Performance & bugfixes:** async background decoding and bounded LRU caches for library thumbnails (`640×360`), hero backdrop (`1280×720`, generation-guarded), sample thumbnails, and avatars; `lib_thumb_failed` cache; streaming Linux sample downloads via `curl -o`; separated `UiMsg::BgError` from `UiMsg::Info`; independent `autostart_dirty` tracking; read-only `autostart_enabled()`; Linux `studio.log` persistence and font fallback for Vietnamese diacritics; unified `is_auth_expired_error`; async submit file picker; Escape-to-close modals.
+- **Version metadata:** updated workspace version, installer scripts, and `FileVersion` / `ProductVersion` for `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` to 1.2.8.
 
 ## What's new in 1.2.7
 
@@ -113,14 +122,14 @@ Notes on that table:
 - A GPU with hardware video decode support (practically any GPU from the last decade qualifies; this is the same decoder Windows itself uses to play video).
 - No specific RAM/CPU minimums beyond what's needed to run Windows itself — the app's own footprint is a few megabytes.
 
-### Linux (`SkyWallpaper-1.2.7-x86_64.AppImage`)
+### Linux (`SkyWallpaper-1.2.8-x86_64.AppImage`)
 - `ffmpeg` (only used during one-time conversion, 0 MB background RAM), `libva` / VA-API GPU drivers, and either a Wayland compositor supporting `zwlr_layer_shell_v1` + `zwp_linux_dmabuf_v1` v3+ (with optional `wp_viewporter` for cover-crop scaling and multi-monitor sync) or an X11 session with VA-API (`vaPutSurface` fallback).
-- Download `SkyWallpaper-1.2.7-x86_64.AppImage` from the `v1.2.7` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.7-x86_64.AppImage && ./SkyWallpaper-1.2.7-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
+- Download `SkyWallpaper-1.2.8-x86_64.AppImage` from the `v1.2.8` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.8-x86_64.AppImage && ./SkyWallpaper-1.2.8-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
 - Run [`linux/install.sh`](linux/install.sh) (`--codecs`) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`. See [`linux/README.md`](linux/README.md).
 
 ## Installation
 
-1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.7-setup.exe`.
+1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.8-setup.exe`.
 2. Run the installer. It does **not** require administrator rights and installs under your own user profile.
 3. Launch **Sky Wallpaper** from the Start menu (or let the installer's finish screen launch it for you).
 4. Go to **Library → Add video...**, pick a video file from your PC.
@@ -171,7 +180,7 @@ The fallback has not yet been confirmed on the affected hardware. `%LOCALAPPDATA
 
 ## Building from source
 
-The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.7.zip` on the [Releases](../../releases) page) and directly in this repository.
+The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.8.zip` on the [Releases](../../releases) page) and directly in this repository.
 
 Requirements:
 - [Rust](https://www.rust-lang.org/) (stable toolchain, 2021 edition), installed via `rustup`.
@@ -188,7 +197,7 @@ This produces `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` under `
 ```powershell
 $bin  = (Resolve-Path "target\release").Path
 $icon = (Resolve-Path "crates\rwp-studio\sky.ico").Path
-$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.7-setup.exe"
+$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.8-setup.exe"
 & "C:\Program Files (x86)\NSIS\makensis.exe" "-DBIN=$bin" "-DICON=$icon" "-DOUT=$out" installer\sky-wallpaper.nsi
 ```
 
@@ -210,6 +219,8 @@ See [How the low memory usage works](#how-the-low-memory-usage-works) above — 
 Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
+
+**Shipped in 1.2.8:** fixed Studio window controls (vector icons, pinned layout, resize hit-test), fixed Remove/Delete card layout and worker path handling, added Dark/Light/System theme system with 15-language strings, async thumbnail/hero/avatar decoding, streaming Linux downloads, Linux Vietnamese font fallback, and version bump to 1.2.8.
 
 **Shipped in 1.2.7:** Studio status watcher only redraws when player state changes (plus one settle frame after startup) for zero idle redraw CPU; real RAM (Task Manager Memory column) settles at ~70-71 MB for idle Studio and ~85-88 MB on the Samples tab (down from ~105 MB in 1.2.6), while the background player alone stays under 5 MB when idle/paused and ~11.5 MB playing 4K H.265 (VRAM not counted; "commit" is virtual memory only); lazy visible-only sample thumbnails (16-entry LRU) and avatars (160x160 cap, 16-entry LRU); 64x64 title-bar logo; precomputed library card keys/tooltips, off-screen card paint skipping, zero-clone backdrop/profile rendering; updated version metadata to 1.2.7.
 
