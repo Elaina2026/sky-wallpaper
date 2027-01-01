@@ -25,7 +25,13 @@ struct Ctx<'a> {
     settings: &'a AppSettings,
     own_pid: u32,
     primary: HMONITOR,
+    primary_rect: RECT,
     found: Option<PauseReason>,
+}
+
+fn monitor_rect(mon: HMONITOR) -> Option<RECT> {
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(mon, &mut mi).as_bool().then_some(mi.rcMonitor) }
 }
 
 fn is_shell_class(hwnd: HWND) -> bool {
@@ -52,9 +58,6 @@ fn classify(hwnd: HWND, c: &Ctx) -> Option<PauseReason> {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return None;
         }
-        if is_cloaked(hwnd) {
-            return None;
-        }
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid == c.own_pid {
@@ -76,17 +79,18 @@ fn classify(hwnd: HWND, c: &Ctx) -> Option<PauseReason> {
         if GetWindowRect(hwnd, &mut r).is_err() {
             return None;
         }
-        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(mon, &mut mi).as_bool() {
+        let candidate = if c.settings.pause_on_fullscreen && covers(&r, &c.primary_rect) {
+            Some(PauseReason::Fullscreen)
+        } else if c.settings.pause_on_maximized && IsZoomed(hwnd).as_bool() {
+            Some(PauseReason::Maximized)
+        } else {
+            None
+        }?;
+        // Chỉ gọi DWM RPC (`DwmGetWindowAttribute`) sau khi các phép kiểm tra cục bộ đã khớp.
+        if is_cloaked(hwnd) {
             return None;
         }
-        if c.settings.pause_on_fullscreen && covers(&r, &mi.rcMonitor) {
-            return Some(PauseReason::Fullscreen);
-        }
-        if c.settings.pause_on_maximized && IsZoomed(hwnd).as_bool() {
-            return Some(PauseReason::Maximized);
-        }
-        None
+        Some(candidate)
     }
 }
 
@@ -171,13 +175,17 @@ pub fn foreground_fullscreen(own_pid: u32) -> bool {
     if fg.is_invalid() {
         return false;
     }
+    let primary = crate::desktop::primary_monitor();
+    let Some(primary_rect) = monitor_rect(primary) else {
+        return false;
+    };
     let settings = AppSettings {
         pause_on_fullscreen: true,
         pause_on_maximized: false,
         pause_on_battery: false,
-        ..AppSettings::load()
+        ..AppSettings::default()
     };
-    let ctx = Ctx { settings: &settings, own_pid, primary: crate::desktop::primary_monitor(), found: None };
+    let ctx = Ctx { settings: &settings, own_pid, primary, primary_rect, found: None };
     matches!(classify(fg, &ctx), Some(PauseReason::Fullscreen))
 }
 
@@ -193,7 +201,10 @@ pub fn decide(settings: &AppSettings, own_pid: u32, primary: HMONITOR) -> Option
     if !settings.pause_on_fullscreen && !settings.pause_on_maximized {
         return None;
     }
-    let mut ctx = Ctx { settings, own_pid, primary, found: None };
+    let Some(primary_rect) = monitor_rect(primary) else {
+        return None;
+    };
+    let mut ctx = Ctx { settings, own_pid, primary, primary_rect, found: None };
     unsafe {
         let fg = GetForegroundWindow();
         if !fg.is_invalid() {

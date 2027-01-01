@@ -4,6 +4,7 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 
 ## Table of contents
 
+- [What's new in 1.2.11](#whats-new-in-1211)
 - [What's new in 1.2.10](#whats-new-in-1210)
 - [What's new in 1.2.9](#whats-new-in-129)
 - [What's new in 1.2.8](#whats-new-in-128)
@@ -19,6 +20,16 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 - [FAQ](#faq)
 - [Status / roadmap](#status--roadmap)
 - [License](#license)
+
+## What's new in 1.2.11
+
+- **Unified borderless Studio window bar (no detached native bar or top gap):** switched back to `.with_decorations(false)` with a custom Win32 `GWLP_WNDPROC` subclass (`install_borderless_frame`, `borderless_wndproc`) that strips `WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME` and redundant extended frame styles, sets `SWP_FRAMECHANGED` once, handles `WM_STYLECHANGING` and `WM_NCCALCSIZE` (keeping client area flush at `(0, 0)` without winit's 1px shadow hack or the Win10 Intel HD 23px OpenGL offset), clamps maximize bounds to `rcWork` via `WM_GETMINMAXINFO`, and handles edge resize manually via `SetCapture`. Removed unused `window-vibrancy` dependency. Renders crisp vector `— □ ×` controls separated from the Sun/Moon toggle, single header/footer hairlines, and a 1px outer border when unmaximized.
+- **Samples search & sorting:** added instant multi-token case-insensitive search (matching sample name, author, `@author`, and display name) with vector magnifying glass icon, inline clear `×`, `Ctrl+F` focus, `Esc` clear, `SampleSort` dropdown (`Popular`, `Downloads`, `Likes`, `Name`), match counter, empty-search card with clear button, aligned `30px` toolbar height, and 9 new translated keys across all 15 languages.
+- **Whole-app optimizations:**
+  - **Studio:** cached normalized library paths (`LibEntry.norm_key`) to eliminate per-frame `canonicalize()` syscalls, zero-alloc `display_name_str`, async `DEFAULT_BG` decode released once a hero thumbnail loads, tightened hero spacing, bounded sample thumbnail concurrency (`MAX_INFLIGHT_THUMBS = 6`), and borrowed `online::sample_id`.
+  - **Networking & cache:** pooled WinHTTP session (`OnceLock`), streaming 64 KB downloads to `.part` with incremental CNG SHA-256 (`BCryptCreateHash` / `BCryptHashData` / `BCryptFinishHash`), and persistent FNV-1a sample thumbnail disk cache (`sample-thumbs/*.img`, max 5 MB/file, auto-pruned above 200 entries) on both Windows and Linux.
+  - **Player & Common:** adaptive `rwp-player` working-set trim (`60s` interval with `4 MB` hysteresis to prevent 10s page-fault storms on integrated GPUs), hoisted `monitor_rect` and deferred DWM `is_cloaked` RPC in `watch.rs`, fixed-array `[&'static str; 14]` i18n lookup table, and zero-allocation `v2::validate_nals`.
+- **Version metadata:** updated workspace version, installer scripts, and `FileVersion` / `ProductVersion` for `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` to 1.2.11.
 
 ## What's new in 1.2.10
 
@@ -138,14 +149,14 @@ Notes on that table:
 - A GPU with hardware video decode support (practically any GPU from the last decade qualifies; this is the same decoder Windows itself uses to play video).
 - No specific RAM/CPU minimums beyond what's needed to run Windows itself — the app's own footprint is a few megabytes.
 
-### Linux (`SkyWallpaper-1.2.10-x86_64.AppImage`)
+### Linux (`SkyWallpaper-1.2.11-x86_64.AppImage`)
 - `ffmpeg` (only used during one-time conversion, 0 MB background RAM), `libva` / VA-API GPU drivers, and either a Wayland compositor supporting `zwlr_layer_shell_v1` + `zwp_linux_dmabuf_v1` v3+ (with optional `wp_viewporter` for cover-crop scaling and multi-monitor sync) or an X11 session with VA-API (`vaPutSurface` fallback).
-- Download `SkyWallpaper-1.2.10-x86_64.AppImage` from the `v1.2.10` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.10-x86_64.AppImage && ./SkyWallpaper-1.2.10-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
+- Download `SkyWallpaper-1.2.11-x86_64.AppImage` from the `v1.2.11` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.11-x86_64.AppImage && ./SkyWallpaper-1.2.11-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
 - Run [`linux/install.sh`](linux/install.sh) (`--codecs`) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`. See [`linux/README.md`](linux/README.md).
 
 ## Installation
 
-1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.10-setup.exe`.
+1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.11-setup.exe`.
 2. Run the installer. It does **not** require administrator rights and installs under your own user profile.
 3. Launch **Sky Wallpaper** from the Start menu (or let the installer's finish screen launch it for you).
 4. Go to **Library → Add video...**, pick a video file from your PC.
@@ -196,7 +207,7 @@ The fallback has not yet been confirmed on the affected hardware. `%LOCALAPPDATA
 
 ## Building from source
 
-The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.10.zip` on the [Releases](../../releases) page) and directly in this repository.
+The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.11.zip` on the [Releases](../../releases) page) and directly in this repository.
 
 Requirements:
 - [Rust](https://www.rust-lang.org/) (stable toolchain, 2021 edition), installed via `rustup`.
@@ -213,7 +224,7 @@ This produces `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` under `
 ```powershell
 $bin  = (Resolve-Path "target\release").Path
 $icon = (Resolve-Path "crates\rwp-studio\sky.ico").Path
-$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.10-setup.exe"
+$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.11-setup.exe"
 & "C:\Program Files (x86)\NSIS\makensis.exe" "-DBIN=$bin" "-DICON=$icon" "-DOUT=$out" installer\sky-wallpaper.nsi
 ```
 
@@ -235,6 +246,8 @@ See [How the low memory usage works](#how-the-low-memory-usage-works) above — 
 Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
+
+**Shipped in 1.2.11:** unified borderless Studio top bar with Win32 subclass removing `WS_CAPTION | WS_THICKFRAME` (eliminates detached native bar/gap while keeping `rcWork` maximize clamp and fixing the Win10 Intel HD 23px OpenGL offset), Samples multi-token search + sorting (`Ctrl+F`, `Esc`, 15-language i18n), pooled WinHTTP + streaming incremental SHA-256 downloads, sample thumbnail disk cache, adaptive `rwp-player` memory trim hysteresis, `watch.rs` DWM RPC deferral, cached Studio path keys, zero-alloc `validate_nals`, removed unused `window-vibrancy`, and version bump to 1.2.11.
 
 **Shipped in 1.2.10:** native Windows frame with DWM dark/light title bar sync (fixes Windows 10 Intel HD Graphics OpenGL borderless 23px black top bar, taskbar clipping, and mouse hit-test mismatch), default size tuned for 1366×768 laptops (`960×640`), and version bump to 1.2.10.
 

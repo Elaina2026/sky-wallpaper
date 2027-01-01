@@ -211,7 +211,7 @@ pub fn stop_and_unload() -> Result<(), String> {
 }
 
 /// Chuẩn hóa đường dẫn để so sánh chính xác dù khác dấu gạch chéo, tiền tố `\\?\` hay hoa/thường trên Windows.
-fn normalize_path_key(p: &Path) -> String {
+pub fn normalize_path_key(p: &Path) -> String {
     let base = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let s = base.to_string_lossy().into_owned();
     #[cfg(windows)]

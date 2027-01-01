@@ -12,6 +12,7 @@ pub enum WindowIcon {
     Sun,
     Moon,
     Dismiss,
+    Search,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -397,6 +398,14 @@ pub fn paint_window_icon(painter: &egui::Painter, rect: egui::Rect, icon: Window
                 full.push(inner_c + egui::vec2(a.cos(), a.sin()) * 4.6);
             }
             painter.add(egui::Shape::closed_line(full, s));
+        }
+        WindowIcon::Search => {
+            let lens = c + egui::vec2(-1.5, -1.5);
+            painter.circle_stroke(lens, 4.4, s);
+            painter.line_segment(
+                [lens + egui::vec2(3.1, 3.1), lens + egui::vec2(6.5, 6.5)],
+                Stroke::new(1.6, color),
+            );
         }
     }
 }

@@ -3,14 +3,19 @@
 use rwp_common::paths;
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rwp_compiler::{mf::MfSource, FrameSource};
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Security::Credentials::{CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC};
 use windows::Win32::Networking::WinHttp::*;
-use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
+use windows::Win32::Security::Cryptography::{
+    BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptHashData, BCRYPT_HASH_HANDLE,
+    BCRYPT_SHA256_ALG_HANDLE,
+};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Đặt biến môi trường SKY_GH_CLIENT_ID trước khi build. Không hiện trên giao diện.
@@ -30,6 +35,47 @@ impl Drop for Handle {
     }
 }
 
+struct SessionHandle(*mut c_void);
+unsafe impl Send for SessionHandle {}
+unsafe impl Sync for SessionHandle {}
+
+static WINHTTP_SESSION: OnceLock<Result<SessionHandle, String>> = OnceLock::new();
+
+fn session() -> Result<*mut c_void, String> {
+    WINHTTP_SESSION
+        .get_or_init(|| unsafe {
+            let h = WinHttpOpen(
+                &HSTRING::from("sky-wallpaper"),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            );
+            if h.is_null() {
+                return Err(windows::core::Error::from_thread().message());
+            }
+            if let Err(e) = WinHttpSetTimeouts(h, 10_000, 10_000, 600_000, 120_000) {
+                let _ = WinHttpCloseHandle(h);
+                return Err(e.message());
+            }
+            Ok(SessionHandle(h))
+        })
+        .as_ref()
+        .map(|s| s.0)
+        .map_err(Clone::clone)
+}
+
+struct HashHandle(BCRYPT_HASH_HANDLE);
+impl Drop for HashHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = BCryptDestroyHash(self.0);
+            }
+        }
+    }
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -44,21 +90,25 @@ fn http_auth(url: &str, token: &str) -> Result<Vec<u8>, String> {
     request("GET", url, &format!("Authorization: Bearer {token}\r\n"), &[])
 }
 
-fn request(verb: &str, url: &str, extra: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+fn open_request(verb: &str, url: &str, accept: &str, extra: &str, data: &[u8]) -> Result<(Handle, Handle, String, u32), String> {
     let rest = url.strip_prefix("https://").ok_or("URL phải là https")?;
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
     let err = |e: windows::core::Error| e.message();
+    let sess = session()?;
     unsafe {
-        let session = Handle(WinHttpOpen(&HSTRING::from("sky-wallpaper"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
-        if session.0.is_null() {
-            return Err(err(windows::core::Error::from_thread()));
-        }
-        WinHttpSetTimeouts(session.0, 10_000, 10_000, 600_000, 120_000).map_err(err)?;
-        let conn = Handle(WinHttpConnect(session.0, &HSTRING::from(host), 443, 0));
+        let conn = Handle(WinHttpConnect(sess, &HSTRING::from(host), 443, 0));
         if conn.0.is_null() {
             return Err(err(windows::core::Error::from_thread()));
         }
-        let req = Handle(WinHttpOpenRequest(conn.0, &HSTRING::from(verb), &HSTRING::from(format!("/{path}")), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE));
+        let req = Handle(WinHttpOpenRequest(
+            conn.0,
+            &HSTRING::from(verb),
+            &HSTRING::from(format!("/{path}")),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        ));
         if req.0.is_null() {
             return Err(err(windows::core::Error::from_thread()));
         }
@@ -67,11 +117,20 @@ fn request(verb: &str, url: &str, extra: &str, data: &[u8]) -> Result<Vec<u8>, S
         if inbox_post {
             WinHttpSetOption(Some(req.0), WINHTTP_OPTION_DISABLE_FEATURE, Some(&WINHTTP_DISABLE_REDIRECTS.to_ne_bytes())).map_err(err)?;
         }
-        let headers = wide(&format!("Accept: application/json\r\n{extra}"));
+        let headers = wide(&format!("Accept: {accept}\r\n{extra}"));
         WinHttpSendRequest(req.0, Some(&headers[..headers.len() - 1]), Some(data.as_ptr() as *const c_void), data.len() as u32, data.len() as u32, 0).map_err(err)?;
         WinHttpReceiveResponse(req.0, std::ptr::null_mut()).map_err(err)?;
         let (mut code, mut len) = (0u32, 4u32);
         WinHttpQueryHeaders(req.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut code as *mut u32 as *mut c_void), &mut len, std::ptr::null_mut()).map_err(err)?;
+        Ok((conn, req, host.to_owned(), code))
+    }
+}
+
+fn request(verb: &str, url: &str, extra: &str, data: &[u8]) -> Result<Vec<u8>, String> {
+    let err = |e: windows::core::Error| e.message();
+    let (_conn, req, host, code) = open_request(verb, url, "application/json", extra, data)?;
+    unsafe {
+        let inbox_post = verb == "POST" && url == INBOX;
         if inbox_post && matches!(code, 301..=303) {
             let mut location = vec![0u16; 4096];
             let mut bytes = (location.len() * 2) as u32;
@@ -102,19 +161,69 @@ fn json<T: serde::de::DeserializeOwned>(url: &str, body: Option<&str>) -> Result
     serde_json::from_slice(&http(url, body)?).map_err(|e| e.to_string())
 }
 
-/// Tải tệp và chỉ ghi ra đĩa khi SHA-256 khớp.
+/// Tải tệp theo luồng 64 KB thẳng ra `.part` và băm SHA-256 tăng dần để không tốn hàng trăm MB RAM.
 fn download(url: &str, sha256: &str, to: PathBuf) -> Result<PathBuf, String> {
-    let data = http(url, None)?;
-    let mut hash = [0u8; 32];
-    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, &data, &mut hash) }.ok().map_err(|e| e.message())?;
-    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
-    if !hex.eq_ignore_ascii_case(sha256.trim()) {
-        return Err("SHA-256 không khớp".into());
+    let err = |e: windows::core::Error| e.message();
+    let (_conn, req, host, code) = open_request("GET", url, "*/*", "", &[])?;
+    if code != 200 && code != 201 {
+        return Err(format!("HTTP {code} ({host})"));
     }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    std::fs::write(&to, data).map_err(|e| e.to_string())?;
+    let mut part_os = to.as_os_str().to_os_string();
+    part_os.push(".part");
+    let part = PathBuf::from(part_os);
+
+    let result = (|| -> Result<[u8; 32], String> {
+        let mut hh = BCRYPT_HASH_HANDLE(std::ptr::null_mut());
+        unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hh, None, None, 0) }
+            .ok()
+            .map_err(err)?;
+        let hash_guard = HashHandle(hh);
+        let file = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut total = 0usize;
+        loop {
+            let mut n = 0u32;
+            unsafe { WinHttpReadData(req.0, buf.as_mut_ptr() as *mut c_void, buf.len() as u32, &mut n) }
+                .map_err(err)?;
+            if n == 0 {
+                break;
+            }
+            let chunk = &buf[..n as usize];
+            total = total.saturating_add(chunk.len());
+            if total > MAX_BYTES {
+                return Err("Tệp quá lớn".into());
+            }
+            unsafe { BCryptHashData(hash_guard.0, chunk, 0) }.ok().map_err(err)?;
+            writer.write_all(chunk).map_err(|e| e.to_string())?;
+        }
+        writer.flush().map_err(|e| e.to_string())?;
+        drop(writer);
+        let mut digest = [0u8; 32];
+        unsafe { BCryptFinishHash(hash_guard.0, &mut digest, 0) }.ok().map_err(err)?;
+        Ok(digest)
+    })();
+
+    let digest = match result {
+        Ok(d) => d,
+        Err(e) => {
+            let _ = std::fs::remove_file(&part);
+            return Err(e);
+        }
+    };
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    if !hex.eq_ignore_ascii_case(sha256.trim()) {
+        let _ = std::fs::remove_file(&part);
+        return Err("SHA-256 không khớp".into());
+    }
+    let _ = std::fs::remove_file(&to);
+    std::fs::rename(&part, &to).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        e.to_string()
+    })?;
     Ok(to)
 }
 
@@ -728,6 +837,68 @@ pub fn set_name(name: &str) -> Result<String, String> {
     Ok(v["name"].as_str().unwrap_or_default().to_string())
 }
 
+fn fnv1a64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn sample_thumb_cache_path(url: &str) -> Option<PathBuf> {
+    if !["https://github.com/", "https://raw.githubusercontent.com/"].iter().any(|p| url.starts_with(p)) {
+        return None;
+    }
+    Some(paths::data_dir().join("sample-thumbs").join(format!("{:016x}.img", fnv1a64(url))))
+}
+
+fn prune_sample_thumb_cache(dir: &Path) {
+    static PRUNED: AtomicBool = AtomicBool::new(false);
+    if PRUNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), e.path()))
+        })
+        .collect();
+    if files.len() <= 200 {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(160) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 pub fn image_bytes(url: &str) -> Option<Vec<u8>> {
-    http(url, None).ok()
+    const MAX_THUMB_BYTES: u64 = 5 * 1024 * 1024;
+    let cache = sample_thumb_cache_path(url);
+    if let Some(p) = &cache {
+        if let Ok(meta) = std::fs::metadata(p) {
+            if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_THUMB_BYTES {
+                if let Ok(bytes) = std::fs::read(p) {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+    let bytes = http(url, None).ok()?;
+    if let Some(p) = &cache {
+        if !bytes.is_empty() && (bytes.len() as u64) <= MAX_THUMB_BYTES {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+                let _ = std::fs::write(p, &bytes);
+                prune_sample_thumb_cache(dir);
+            }
+        }
+    }
+    Some(bytes)
 }

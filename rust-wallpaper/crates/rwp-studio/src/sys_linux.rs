@@ -14,6 +14,14 @@ pub fn apply_window_theme(_is_dark: bool, _header_bg: [u8; 3], _text_color: [u8;
     true
 }
 
+pub fn install_borderless_frame() -> bool {
+    true
+}
+
+pub fn begin_resize(_edges: u8, _min_w_px: i32, _min_h_px: i32) -> bool {
+    false
+}
+
 pub fn player_exe() -> PathBuf {
     std::env::current_exe()
         .map(|p| p.with_file_name("rwp-player"))

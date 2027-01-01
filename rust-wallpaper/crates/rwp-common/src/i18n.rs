@@ -146,15 +146,21 @@ pub fn get() -> Lang {
 
 const RAW: &str = include_str!("i18n.tsv");
 
-fn table() -> &'static HashMap<&'static str, Vec<&'static str>> {
-    static T: OnceLock<HashMap<&'static str, Vec<&'static str>>> = OnceLock::new();
+fn table() -> &'static HashMap<&'static str, [&'static str; 14]> {
+    static T: OnceLock<HashMap<&'static str, [&'static str; 14]>> = OnceLock::new();
     T.get_or_init(|| {
         RAW.lines()
             .filter(|l| !l.trim().is_empty())
             .filter_map(|l| {
                 let mut it = l.split('\t');
                 let key = it.next()?;
-                Some((key, it.collect::<Vec<_>>()))
+                let mut row = [""; 14];
+                for slot in &mut row {
+                    if let Some(col) = it.next() {
+                        *slot = col;
+                    }
+                }
+                Some((key, row))
             })
             .collect()
     })

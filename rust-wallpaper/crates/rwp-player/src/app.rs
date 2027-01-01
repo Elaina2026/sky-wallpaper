@@ -1,4 +1,4 @@
-﻿//! Trạng thái và vòng đời của daemon: Playing / Hard Pause / Manual Pause / Idle.
+//! Trạng thái và vòng đời của daemon: Playing / Hard Pause / Manual Pause / Idle.
 
 use crate::cpu::call;
 use crate::desktop::{self, Target};
@@ -185,6 +185,9 @@ pub fn trim_memory() {
 
 /// Mức RAM mục tiêu (Private Working Set): vượt ngưỡng này sau vòng 1 sẽ tự thu gọn.
 const SOFT_RAM_CAP: u64 = 5 * 1024 * 1024;
+/// Chỉ thu gọn định kỳ lại nếu Private Working Set tăng thêm tối thiểu 4 MB sau lần trim trước
+/// (tránh gây bão page-fault mỗi 10s trên GPU tích hợp có mức nền ~22 MB như Intel HD).
+const TRIM_HYSTERESIS: u64 = 4 * 1024 * 1024;
 
 /// Thông tin của hình nền đang nạp, dùng chung cho BC1 (v1) và H.264 (v2).
 #[derive(Clone, Copy)]
@@ -215,6 +218,8 @@ pub struct App {
     last_frame: Option<u32>,
     /// Đã thu gọn RAM ngay sau khi phát xong vòng đầu tiên của hình nền hiện tại chưa.
     first_loop_trimmed: bool,
+    /// Mức Private Working Set ghi nhận ngay sau lần trim gần nhất.
+    trimmed_ws_baseline: u64,
     /// Thời điểm QPC của lần tick kế tiếp.
     next_deadline: i64,
     next_watch: i64,
@@ -276,6 +281,7 @@ impl App {
             playhead: pacing::Playhead::new(now),
             last_frame: None,
             first_loop_trimmed: false,
+            trimmed_ws_baseline: 0,
             next_deadline: now,
             next_watch: now,
             next_trim: now + ms_to_qpc(30_000),
@@ -293,6 +299,11 @@ impl App {
         }
     }
 
+    fn trim_and_record(&mut self) {
+        trim_memory();
+        self.trimmed_ws_baseline = private_working_set();
+    }
+
     /// Nạp hình nền đã lưu trong settings.json (khi khởi động).
     pub fn startup_load(&mut self) {
         self.register_hotkeys();
@@ -303,7 +314,7 @@ impl App {
         }
         self.rearm();
         set_efficiency_mode(self.state != PlayerState::Playing || self.settings.fps <= 60);
-        trim_memory();
+        self.trim_and_record();
     }
 
     // ---------------------------------------------------------------- trạng thái
@@ -347,7 +358,7 @@ impl App {
                         self.failures = 0;
                         log("Trạng thái: đang phát");
                         set_efficiency_mode(self.settings.fps <= 60);
-                        trim_memory();
+                        self.trim_and_record();
                     }
                     Err(e) => {
                         // Chỉ ghi khi lỗi đổi, tránh spam log mỗi 3 giây.
@@ -389,7 +400,7 @@ impl App {
                 }
                 self.state = other;
                 set_efficiency_mode(true);
-                trim_memory();
+                self.trim_and_record();
             }
         }
         self.reset_clock();
@@ -599,7 +610,7 @@ impl App {
         self.last_frame = Some(idx);
         if !self.first_loop_trimmed && wrapped {
             self.first_loop_trimmed = true;
-            trim_memory();
+            self.trim_and_record();
         }
         if let Some(m) = self.metrics.as_mut() {
             let step = (file_fps / play_fps.min(file_fps).max(1)).max(1);
@@ -625,7 +636,7 @@ impl App {
         self.last_frame = Some(idx);
         if !self.first_loop_trimmed && wrapped {
             self.first_loop_trimmed = true;
-            trim_memory();
+            self.trim_and_record();
         }
         if let Some(m) = self.metrics.as_mut() {
             let step = (file_fps / play_fps.min(file_fps).max(1)).max(1);
@@ -708,9 +719,10 @@ impl App {
         }
 
         if now >= self.next_trim {
-            self.next_trim = now + ms_to_qpc(10_000);
-            if private_working_set() >= SOFT_RAM_CAP {
-                trim_memory();
+            self.next_trim = now + ms_to_qpc(60_000);
+            let ws = private_working_set();
+            if ws >= SOFT_RAM_CAP && ws >= self.trimmed_ws_baseline.saturating_add(TRIM_HYSTERESIS) {
+                self.trim_and_record();
             }
         }
 
@@ -940,7 +952,7 @@ impl App {
         self.state = PlayerState::Idle;
         self.playhead.reset(qpc_now());
         log("Đã dừng và nhả hình nền (StopAndUnload)");
-        trim_memory();
+        self.trim_and_record();
         self.reset_clock();
     }
 

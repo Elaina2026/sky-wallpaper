@@ -221,12 +221,11 @@ fn sua_byte_ngau_nhien_khong_panic() {
 
 #[test]
 fn split_nals_kiem_tra_bien() {
-    assert!(split_nals(&[]).is_err());
-    assert!(split_nals(&[1, 0]).is_err());
-    assert!(split_nals(&[0, 0, 0, 0]).is_err()); // NAL rỗng
-    assert!(split_nals(&[9, 0, 0, 0, 1]).is_err()); // dài hơn khung
-    assert!(split_nals(&[255, 255, 255, 255, 1]).is_err());
+    for bad in [&[][..], &[1, 0], &[0, 0, 0, 0], &[9, 0, 0, 0, 1], &[255, 255, 255, 255, 1]] {
+        assert_eq!(validate_nals(bad), split_nals(bad).map(|_| ()));
+    }
     let two = join_nals(&[&[0x65, 1, 2], &[0x65, 3]]);
+    assert!(validate_nals(&two).is_ok());
     let v = split_nals(&two).unwrap();
     assert_eq!(v, vec![&[0x65u8, 1, 2][..], &[0x65u8, 3][..]]);
 }

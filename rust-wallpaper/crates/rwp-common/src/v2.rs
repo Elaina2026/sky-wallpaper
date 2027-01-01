@@ -406,6 +406,29 @@ pub fn split_nals(frame: &[u8]) -> Result<Vec<&[u8]>, V2Error> {
     Ok(out)
 }
 
+/// Kiểm tra cấu trúc các NAL trong khung mà không cấp phát `Vec`.
+pub fn validate_nals(frame: &[u8]) -> Result<(), V2Error> {
+    let mut rest = frame;
+    let mut count = 0usize;
+    while !rest.is_empty() {
+        let head = rest.get(..4).ok_or(V2Error::BadFrame("thiếu độ dài NAL"))?;
+        let len = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        if len == 0 {
+            return Err(V2Error::BadFrame("NAL rỗng"));
+        }
+        let end = 4usize.checked_add(len).ok_or(V2Error::BadFrame("độ dài NAL tràn số"))?;
+        if rest.get(4..end).is_none() {
+            return Err(V2Error::BadFrame("NAL dài hơn khung"));
+        }
+        count += 1;
+        rest = &rest[end..];
+    }
+    if count == 0 {
+        return Err(V2Error::BadFrame("khung không có NAL"));
+    }
+    Ok(())
+}
+
 /// Gộp các NAL slice thành một khung (độ dài + NAL).
 pub fn join_nals(nals: &[&[u8]]) -> Vec<u8> {
     let mut v = Vec::with_capacity(nals.iter().map(|n| n.len() + 4).sum());
@@ -465,7 +488,7 @@ impl Writer {
         if payload.is_empty() || payload.len() > MAX_FRAME_SIZE as usize {
             return Err(V2Error::BadFrame("kích thước khung ngoài giới hạn"));
         }
-        split_nals(payload)?; // từ chối khung sai cấu trúc ngay khi ghi
+        validate_nals(payload)?; // từ chối khung sai cấu trúc ngay khi ghi, không cấp phát Vec
         let size = payload.len() as u32;
         self.out.write_all(payload)?;
         self.entries.push(Entry { offset: self.pos, size, flags: if idr { FLAG_IDR } else { 0 } });

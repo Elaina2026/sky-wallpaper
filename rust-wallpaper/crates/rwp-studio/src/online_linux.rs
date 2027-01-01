@@ -623,6 +623,69 @@ pub fn set_name(name: &str) -> Result<String, String> {
     Ok(v["name"].as_str().unwrap_or_default().to_string())
 }
 
+fn fnv1a64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn sample_thumb_cache_path(url: &str) -> Option<PathBuf> {
+    if !["https://github.com/", "https://raw.githubusercontent.com/"].iter().any(|p| url.starts_with(p)) {
+        return None;
+    }
+    Some(paths::data_dir().join("sample-thumbs").join(format!("{:016x}.img", fnv1a64(url))))
+}
+
+fn prune_sample_thumb_cache(dir: &Path) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static PRUNED: AtomicBool = AtomicBool::new(false);
+    if PRUNED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut files: Vec<(SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let meta = e.metadata().ok()?;
+            if !meta.is_file() {
+                return None;
+            }
+            Some((meta.modified().unwrap_or(UNIX_EPOCH), e.path()))
+        })
+        .collect();
+    if files.len() <= 200 {
+        return;
+    }
+    files.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in files.into_iter().skip(160) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 pub fn image_bytes(url: &str) -> Option<Vec<u8>> {
-    curl_get(url, None).ok()
+    const MAX_THUMB_BYTES: u64 = 5 * 1024 * 1024;
+    let cache = sample_thumb_cache_path(url);
+    if let Some(p) = &cache {
+        if let Ok(meta) = std::fs::metadata(p) {
+            if meta.is_file() && meta.len() > 0 && meta.len() <= MAX_THUMB_BYTES {
+                if let Ok(bytes) = std::fs::read(p) {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+    let bytes = curl_get(url, None).ok()?;
+    if let Some(p) = &cache {
+        if !bytes.is_empty() && (bytes.len() as u64) <= MAX_THUMB_BYTES {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+                let _ = std::fs::write(p, &bytes);
+                prune_sample_thumb_cache(dir);
+            }
+        }
+    }
+    Some(bytes)
 }

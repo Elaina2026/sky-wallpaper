@@ -25,6 +25,25 @@ enum Tab {
     Settings,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SampleSort {
+    Popular,
+    Downloads,
+    Likes,
+    Name,
+}
+
+impl SampleSort {
+    fn label(self) -> String {
+        match self {
+            SampleSort::Popular => tr("Phổ biến"),
+            SampleSort::Downloads => tr("Tải nhiều"),
+            SampleSort::Likes => tr("Yêu thích"),
+            SampleSort::Name => tr("Tên A–Z"),
+        }
+    }
+}
+
 struct LibEntry {
     path: PathBuf,
     name: String,
@@ -32,6 +51,8 @@ struct LibEntry {
     size: u64,
     /// Khóa cache thumbnail (đường dẫn .rwp dạng chuỗi), tính sẵn một lần.
     key: String,
+    /// Khóa đường dẫn đã chuẩn hóa (không gọi `canonicalize()` lại mỗi frame).
+    norm_key: String,
     /// Dòng thông số ngắn dưới tên thẻ.
     short_info: String,
     /// Dòng thông số đầy đủ hiện khi rê chuột lên thẻ.
@@ -71,6 +92,8 @@ enum UiMsg {
     LibThumb(String, Option<DecodedImage>),
     /// Kết quả giải mã ảnh nền lớn (hero) ở luồng nền, kèm số thế hệ chống lệch ảnh.
     HeroThumb(u64, PathBuf, Option<DecodedImage>),
+    /// Kết quả giải mã ảnh nền mặc định ở luồng nền.
+    DefaultBg(Option<DecodedImage>),
     /// Kết quả giải mã ảnh đại diện ở luồng nền.
     AvatarDecoded(String, Option<DecodedImage>),
     Submitted(Result<(), String>),
@@ -125,6 +148,8 @@ pub struct StudioApp {
     saving_name: bool,
     logging_in: bool,
     samples: Option<Result<Vec<Sample>, String>>,
+    sample_search: String,
+    sample_sort: SampleSort,
     downloading: bool,
     /// Thumbnail thư viện (khóa theo đường dẫn .rwp), có giới hạn LRU.
     thumbs: HashMap<String, egui::TextureHandle>,
@@ -149,6 +174,7 @@ pub struct StudioApp {
     hero_for: Option<PathBuf>,
     hero_gen: u64,
     default_bg: Option<egui::TextureHandle>,
+    default_bg_loading: bool,
     /// Đang ghi phím tắt cho dòng nào: Some(0) = kế tiếp, Some(1) = trước đó.
     recording_hotkey: Option<u8>,
     /// Ba ô cam kết khi cửa sổ điều khoản đang mở.
@@ -162,6 +188,8 @@ pub struct StudioApp {
     title_controls_rect: egui::Rect,
     /// Ghi nhớ chế độ 1 hàng / 2 hàng của thanh tiêu đề để tránh dao động qua lại.
     header_one_row: bool,
+    /// Đã cài subclass gỡ khung gốc Win32 cho cửa sổ hợp nhất hay chưa.
+    win_frame_installed: bool,
     /// Đã đồng bộ màu thanh tiêu đề gốc Windows (DWM) cho palette hiện tại hay chưa.
     win_theme_applied: bool,
     tx: Sender<UiMsg>,
@@ -183,14 +211,13 @@ const HERO_MAX_W: u32 = 1280;
 const HERO_MAX_H: u32 = 720;
 const MAX_ONLINE_THUMBS: usize = 16;
 const MAX_ONLINE_BYTES: usize = 48;
+const MAX_INFLIGHT_THUMBS: usize = 6;
 const MAX_AVATARS: usize = 16;
 const AVATAR_MAX: u32 = 160;
 const ICON_UI_W: u32 = 64;
 const ICON_UI_H: u32 = 64;
 const TITLE_BTN_W: f32 = 36.0;
 const TITLE_BTN_H: f32 = 30.0;
-/// Windows dùng khung cửa sổ gốc để tránh lỗi lệch bề mặt OpenGL 23px (che taskbar / lệch chuột) trên Win10 + Intel HD.
-const NATIVE_FRAME: bool = cfg!(windows);
 
 #[derive(Default)]
 struct Person {
@@ -280,9 +307,15 @@ fn resize_edges(ui: &egui::Ui, skip_rect: egui::Rect) {
         (_, _, _, true) => (D::South, C::ResizeVertical),
         _ => return,
     };
+    let edges_mask = u8::from(w) | (u8::from(e) << 1) | (u8::from(n) << 2) | (u8::from(s) << 3);
     ui.ctx().set_cursor_icon(cursor);
     if ui.input(|i| i.pointer.primary_pressed()) {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        let ppp = ui.ctx().pixels_per_point();
+        let min_w = (680.0 * ppp).round() as i32;
+        let min_h = (520.0 * ppp).round() as i32;
+        if !crate::sys::begin_resize(edges_mask, min_w, min_h) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
     }
 }
 
@@ -572,6 +605,55 @@ fn is_valid_fps(fps: u32) -> bool {
     matches!(fps, 15 | 30 | 60 | 120 | 240)
 }
 
+fn tokenize_query(query: &str) -> Vec<String> {
+    query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn sample_matches(sample: &Sample, display_name: &str, tokens: &[String]) -> bool {
+    if tokens.is_empty() {
+        return true;
+    }
+    let name_lc = sample.name.to_lowercase();
+    let author_lc = sample.author.to_lowercase();
+    let disp_lc = display_name.to_lowercase();
+    tokens.iter().all(|tok| {
+        let handle = tok.trim_start_matches('@');
+        name_lc.contains(tok.as_str())
+            || (!handle.is_empty() && author_lc.contains(handle))
+            || disp_lc.contains(tok.as_str())
+    })
+}
+
+fn sort_sample_refs(shown: &mut Vec<&Sample>, stats: &online::Stats, sort: SampleSort) {
+    shown.sort_by(|a, b| {
+        let id_a = online::sample_id(&a.url);
+        let id_b = online::sample_id(&b.url);
+        let likes_a = stats.likes.get(id_a).copied().unwrap_or(0);
+        let likes_b = stats.likes.get(id_b).copied().unwrap_or(0);
+        let dl_a = stats.downloads.get(id_a).copied().unwrap_or(0);
+        let dl_b = stats.downloads.get(id_b).copied().unwrap_or(0);
+        match sort {
+            SampleSort::Popular => (likes_b + dl_b)
+                .cmp(&(likes_a + dl_a))
+                .then_with(|| dl_b.cmp(&dl_a))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SampleSort::Downloads => dl_b
+                .cmp(&dl_a)
+                .then_with(|| likes_b.cmp(&likes_a))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SampleSort::Likes => likes_b
+                .cmp(&likes_a)
+                .then_with(|| dl_b.cmp(&dl_a))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SampleSort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+        }
+    });
+}
+
 impl StudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let mut settings = AppSettings::load();
@@ -585,6 +667,7 @@ impl StudioApp {
         let is_dark = theme::resolve_is_dark(settings.theme_mode, cc.egui_ctx.system_theme());
         let palette = theme::build_palette(is_dark, settings.bg_color, settings.text_color, false);
         theme::apply_visuals(&cc.egui_ctx, &palette);
+        let win_frame_installed = crate::sys::install_borderless_frame();
 
         let (tx, rx) = channel();
         worker::cleanup_partials();
@@ -654,6 +737,8 @@ impl StudioApp {
             saving_name: false,
             logging_in: false,
             samples: None,
+            sample_search: String::new(),
+            sample_sort: SampleSort::Popular,
             downloading: false,
             thumbs: HashMap::new(),
             thumb_order: Vec::new(),
@@ -672,6 +757,7 @@ impl StudioApp {
             hero_for: None,
             hero_gen: 0,
             default_bg: None,
+            default_bg_loading: false,
             recording_hotkey: None,
             terms: None,
             submitting: false,
@@ -680,6 +766,7 @@ impl StudioApp {
             updating: false,
             title_controls_rect: egui::Rect::NOTHING,
             header_one_row: false,
+            win_frame_installed,
             win_theme_applied: false,
             tx,
             rx,
@@ -749,6 +836,7 @@ impl StudioApp {
                 let size = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
                 let header = worker::read_meta(&p);
                 let key = p.to_string_lossy().into_owned();
+                let norm_key = worker::normalize_path_key(&p);
                 let (short_info, info) = match &header {
                     Ok(h) => (
                         format!("{}×{} · {} · {:.0} FPS", h.width, h.height, h.codec, h.fps),
@@ -756,7 +844,7 @@ impl StudioApp {
                     ),
                     Err(err) => (err.clone(), err.clone()),
                 };
-                LibEntry { name: worker::file_label(&p), path: p, header, size, key, short_info, info }
+                LibEntry { name: worker::file_label(&p), path: p, header, size, key, norm_key, short_info, info }
             })
             .collect();
         self.cache_bytes = self.lib.iter().map(|e| e.size).sum();
@@ -1113,6 +1201,15 @@ impl StudioApp {
                 UiMsg::HeroThumb(gen, path, decoded) => {
                     if gen == self.hero_gen && self.hero_for.as_deref() == Some(path.as_path()) {
                         self.hero_thumb = decoded.map(|d| upload_texture(ctx, format!("hero:{}", path.to_string_lossy()), d));
+                        if self.hero_thumb.is_some() {
+                            self.default_bg = None;
+                        }
+                    }
+                }
+                UiMsg::DefaultBg(decoded) => {
+                    self.default_bg_loading = false;
+                    if self.hero_thumb.is_none() {
+                        self.default_bg = decoded.map(|d| upload_texture(ctx, "default_bg".into(), d));
                     }
                 }
                 UiMsg::Stats(mut stats) => {
@@ -1449,13 +1546,15 @@ impl StudioApp {
         });
     }
 
-    fn display_name(&self, login: &str) -> String {
+    fn display_name_str<'a>(&'a self, login: &'a str) -> &'a str {
         if let Some(n) = self.stats.names.get(login) {
-            return n.clone();
+            if !n.is_empty() {
+                return n.as_str();
+            }
         }
         match self.people.get(login).and_then(|p| p.data.as_ref()) {
-            Some(Ok(p)) if !p.name.is_empty() => p.name.clone(),
-            _ => login.to_owned(),
+            Some(Ok(p)) if !p.name.is_empty() => p.name.as_str(),
+            _ => login,
         }
     }
 
@@ -1493,7 +1592,7 @@ impl StudioApp {
         paint_avatar(ui, avatar, self.people.get(login).and_then(|x| x.texture.as_ref()), login, p);
         let text = ui.painter().with_clip_rect(r);
         let x = avatar.right() + 8.0;
-        text.text(egui::pos2(x, r.top() + 11.0), egui::Align2::LEFT_CENTER, self.display_name(login), egui::FontId::proportional(13.5), p.text);
+        text.text(egui::pos2(x, r.top() + 11.0), egui::Align2::LEFT_CENTER, self.display_name_str(login), egui::FontId::proportional(13.5), p.text);
         text.text(egui::pos2(x, r.top() + 26.0), egui::Align2::LEFT_CENTER, format!("@{login}"), egui::FontId::proportional(11.5), p.text_muted);
         resp.on_hover_cursor(egui::CursorIcon::PointingHand)
     }
@@ -1537,7 +1636,7 @@ impl StudioApp {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(72.0, 72.0), egui::Sense::hover());
                 paint_avatar(ui, r, texture.as_ref(), &login, &p);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(self.display_name(&login)).strong().size(18.0));
+                    ui.label(RichText::new(self.display_name_str(&login)).strong().size(18.0));
                     ui.label(RichText::new(format!("@{login}")).color(p.text_muted));
                     if ui.link(tr("Mở trang GitHub")).clicked() {
                         crate::sys::open_url(&format!("https://github.com/{login}"));
@@ -1551,7 +1650,7 @@ impl StudioApp {
             ui.separator();
             ui.label(NAME_LABEL[i18n::get() as usize]);
             ui.horizontal(|ui| {
-                let mut text = self.name_draft.clone().unwrap_or_else(|| self.display_name(&login));
+                let mut text = self.name_draft.clone().unwrap_or_else(|| self.display_name_str(&login).to_owned());
                 if ui.add(egui::TextEdit::singleline(&mut text).char_limit(40).desired_width(260.0)).changed() {
                     self.name_draft = Some(text.clone());
                 }
@@ -1663,8 +1762,61 @@ impl StudioApp {
         let ctx = ui.ctx().clone();
         self.ui_notice(ui);
         let p = self.palette;
+        let search_id = egui::Id::unique("samples_search_input");
+        let modal_open = self.terms.is_some() || self.submit_draft.is_some() || self.login_code.is_some();
+        if !modal_open {
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+                ctx.memory_mut(|m| m.request_focus(search_id));
+            }
+            if !self.sample_search.is_empty() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.sample_search.clear();
+                ctx.memory_mut(|m| m.surrender_focus(search_id));
+            }
+        }
         let mut send = false;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let search_w = (ui.available_width() * 0.34).clamp(180.0, 320.0);
+            egui::Frame::new()
+                .fill(p.field)
+                .stroke(Stroke::new(1.0, p.border))
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(10, 0))
+                .show(ui, |ui| {
+                    ui.set_height(28.0);
+                    ui.spacing_mut().interact_size.y = 28.0;
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.horizontal_centered(|ui| {
+                        let (icon_r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
+                        theme::paint_window_icon(ui.painter(), icon_r, WindowIcon::Search, p.text_muted);
+                        let edit = egui::TextEdit::singleline(&mut self.sample_search)
+                            .id(search_id)
+                            .frame(egui::Frame::NONE)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .min_size(egui::vec2(search_w, 28.0))
+                            .hint_text(tr("Tìm mẫu theo tên hoặc tác giả…"))
+                            .desired_width(search_w);
+                        ui.add(edit);
+                        if !self.sample_search.is_empty() {
+                            let (xr, xresp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
+                            if xresp.hovered() {
+                                ui.painter().rect_filled(xr, 5.0, p.window_btn_hover);
+                            }
+                            theme::paint_window_icon(ui.painter(), xr, WindowIcon::Dismiss, p.text_muted);
+                            if xresp.on_hover_text(tr("Xóa tìm kiếm")).clicked() {
+                                self.sample_search.clear();
+                                ctx.memory_mut(|m| m.request_focus(search_id));
+                            }
+                        }
+                    });
+                });
+            egui::ComboBox::from_id_salt("sample_sort")
+                .selected_text(self.sample_sort.label())
+                .width(136.0)
+                .show_ui(ui, |ui| {
+                    for opt in [SampleSort::Popular, SampleSort::Downloads, SampleSort::Likes, SampleSort::Name] {
+                        ui.selectable_value(&mut self.sample_sort, opt, opt.label());
+                    }
+                });
             if ui.button(tr("Tải lại danh sách")).clicked() {
                 self.samples = None;
                 self.online_failed.clear();
@@ -1697,20 +1849,29 @@ impl StudioApp {
             }
         };
 
+        let tokens = tokenize_query(&self.sample_search);
         let mut near_thumbs: Vec<String> = Vec::new();
         let mut decode_online: Vec<(String, Vec<u8>)> = Vec::new();
         let mut visible_people: Vec<String> = Vec::new();
         let mut preview_back = false;
+        let mut clear_search = false;
         {
-            let shown: Vec<&Sample> = match &self.viewing {
+            let scoped: Vec<&Sample> = match &self.viewing {
                 Some(who) => list.iter().filter(|s| s.author.eq_ignore_ascii_case(who)).collect(),
                 None => list.iter().collect(),
             };
+            let scope_total = scoped.len();
+            let mut shown: Vec<&Sample> = scoped
+                .into_iter()
+                .filter(|s| sample_matches(s, self.display_name_str(&s.author), &tokens))
+                .collect();
+            sort_sample_refs(&mut shown, &self.stats, self.sample_sort);
+
             if let Some(who) = self.viewing.clone() {
                 self.want_person(&ctx, &who);
                 let texture = self.use_avatar(&ctx, &who);
                 visible_people.push(who.clone());
-                let name = self.display_name(&who);
+                let name = self.display_name_str(&who).to_owned();
                 let mut back = false;
                 theme::card_frame(&p, false).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1720,7 +1881,7 @@ impl StudioApp {
                         paint_avatar(ui, r, texture.as_ref(), &who, &p);
                         ui.vertical(|ui| {
                             ui.label(RichText::new(&name).strong().size(18.0));
-                            ui.label(RichText::new(format!("@{who} · {}: {}", tr("Mẫu"), shown.len())).color(p.text_muted));
+                            ui.label(RichText::new(format!("@{who} · {}: {}", tr("Mẫu"), scope_total)).color(p.text_muted));
                             if ui.link(tr("Mở trang GitHub")).clicked() {
                                 crate::sys::open_url(&format!("https://github.com/{who}"));
                             }
@@ -1732,8 +1893,27 @@ impl StudioApp {
                     preview_back = true;
                 }
             }
+            if !tokens.is_empty() && scope_total > 0 {
+                ui.label(
+                    RichText::new(trf("Hiển thị {0} / {1} mẫu", &[shown.len().to_string(), scope_total.to_string()]))
+                        .small()
+                        .color(p.text_muted),
+                );
+                ui.add_space(4.0);
+            }
             if shown.is_empty() {
-                ui.label(RichText::new(tr("Chưa có video mẫu.")).color(p.text_muted));
+                if scope_total > 0 {
+                    theme::card_frame(&p, false).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(tr("Không tìm thấy mẫu phù hợp.")).color(p.text_muted));
+                            if ui.button(tr("Xóa tìm kiếm")).clicked() {
+                                clear_search = true;
+                            }
+                        });
+                    });
+                } else {
+                    ui.label(RichText::new(tr("Chưa có video mẫu.")).color(p.text_muted));
+                }
             }
             let busy = self.downloading || self.job.is_some();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -1781,16 +1961,16 @@ impl StudioApp {
                                             self.viewing = Some(s.author.clone());
                                         }
                                     }
-                                    let id = online::sample_id(&s.url).to_owned();
+                                    let id = online::sample_id(&s.url);
                                     ui.horizontal_wrapped(|ui| {
-                                        let mine = self.user.is_some() && self.stats.mine.contains(&id);
+                                        let mine = self.user.is_some() && self.stats.mine.contains(id);
                                         let color = if mine { p.like_active } else { p.text_muted };
-                                        let heart = RichText::new(format!("♥ {}", self.stats.likes.get(&id).copied().unwrap_or(0))).color(color);
-                                        if ui.add_enabled(!self.liking.contains(&id), egui::Button::new(heart)).clicked() {
+                                        let heart = RichText::new(format!("♥ {}", self.stats.likes.get(id).copied().unwrap_or(0))).color(color);
+                                        if ui.add_enabled(!self.liking.contains(id), egui::Button::new(heart)).clicked() {
                                             if self.user.is_none() || !online::has_token() {
                                                 self.start_login(&ctx);
                                             } else {
-                                                let (id, on) = (id.clone(), !mine);
+                                                let (id, on) = (id.to_owned(), !mine);
                                                 self.apply_like(&id, on);
                                                 self.liking.insert(id.clone());
                                                 self.spawn(&ctx, move |tx, _| {
@@ -1799,7 +1979,7 @@ impl StudioApp {
                                                 });
                                             }
                                         }
-                                        ui.label(RichText::new(format!("↓ {}", self.stats.downloads.get(&id).copied().unwrap_or(0))).color(p.text_muted));
+                                        ui.label(RichText::new(format!("↓ {}", self.stats.downloads.get(id).copied().unwrap_or(0))).color(p.text_muted));
                                         if ui.add_enabled(!busy, theme::apply_button(&p, &tr("Thêm"), false)).clicked() {
                                             if self.user.is_none() || !online::has_token() {
                                                 self.set_notice(tr("Hãy đăng nhập GitHub để thêm video mẫu."), false);
@@ -1820,6 +2000,10 @@ impl StudioApp {
                 }
             });
         }
+        if clear_search {
+            self.sample_search.clear();
+            ctx.memory_mut(|m| m.request_focus(search_id));
+        }
         if preview_back {
             self.viewing = None;
         }
@@ -1829,6 +2013,7 @@ impl StudioApp {
 
         let mut near: Vec<String> = Vec::new();
         let mut fetch_thumbs: Vec<String> = Vec::new();
+        let inflight_room = MAX_INFLIGHT_THUMBS.saturating_sub(self.online_pending.len());
         for url in near_thumbs {
             if near.iter().any(|u| u == &url) {
                 continue;
@@ -1839,7 +2024,7 @@ impl StudioApp {
                     if self.online_decode_pending.insert(url.clone()) {
                         decode_online.push((url, bytes));
                     }
-                } else if self.online_pending.insert(url.clone()) {
+                } else if fetch_thumbs.len() < inflight_room && self.online_pending.insert(url.clone()) {
                     fetch_thumbs.push(url);
                 }
             }
@@ -1931,7 +2116,11 @@ impl StudioApp {
         [picked, live, saved]
             .into_iter()
             .flatten()
-            .find(|p| self.lib.iter().any(|e| worker::paths_equal(&e.path, p)))
+            .filter(|p| !p.as_os_str().is_empty())
+            .find_map(|p| {
+                let k = worker::normalize_path_key(&p);
+                self.lib.iter().find(|e| e.norm_key == k).map(|e| e.path.clone())
+            })
             .or_else(|| self.lib.first().map(|e| e.path.clone()))
     }
 
@@ -1942,10 +2131,15 @@ impl StudioApp {
         if !matches!(self.tab, Tab::Library) {
             return;
         }
-        if self.default_bg.is_none() {
-            if let Some(d) = decode_image_bytes(DEFAULT_BG, HERO_MAX_W, HERO_MAX_H) {
-                self.default_bg = Some(upload_texture(ui.ctx(), "default_bg".into(), d));
-            }
+        if self.hero_thumb.is_none() && self.default_bg.is_none() && !self.default_bg_loading {
+            self.default_bg_loading = true;
+            let tx = self.tx.clone();
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let decoded = decode_image_bytes(DEFAULT_BG, HERO_MAX_W, HERO_MAX_H);
+                let _ = tx.send(UiMsg::DefaultBg(decoded));
+                ctx.request_repaint();
+            });
         }
         let sel = self.selected_path(ui.ctx());
         if self.hero_for != sel {
@@ -2098,8 +2292,19 @@ impl StudioApp {
 
         self.ui_notice(ui);
 
-        let live_wp = self.status.as_ref().and_then(|s| s.as_ref().ok()).and_then(|s| s.wallpaper.clone());
-        let saved_wp = self.settings.current_wallpaper.clone();
+        let live_key = self
+            .status
+            .as_ref()
+            .and_then(|s| s.as_ref().ok())
+            .and_then(|s| s.wallpaper.as_deref())
+            .filter(|s| !s.is_empty())
+            .map(|s| worker::normalize_path_key(Path::new(s)));
+        let saved_key = self
+            .settings
+            .current_wallpaper
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| worker::normalize_path_key(Path::new(s)));
         let player_state = self.status.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.state);
         let mut to_apply: Option<PathBuf> = None;
         let mut to_delete: Option<PathBuf> = None;
@@ -2110,13 +2315,15 @@ impl StudioApp {
         let mut want_settings = false;
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let sel = self.selected_path(ui.ctx());
-            if let Some(e) = self.lib.iter().find(|e| sel.as_ref().is_some_and(|s| worker::paths_equal(&e.path, s))) {
-                let is_live = worker::is_same_wallpaper(live_wp.as_deref(), &e.path);
-                let is_saved = worker::is_same_wallpaper(saved_wp.as_deref(), &e.path);
+            let sel_key = self
+                .selected_path(ui.ctx())
+                .map(|p| worker::normalize_path_key(&p));
+            if let Some(e) = self.lib.iter().find(|e| sel_key.as_deref() == Some(e.norm_key.as_str())) {
+                let is_live = live_key.as_deref() == Some(e.norm_key.as_str());
+                let is_saved = saved_key.as_deref() == Some(e.norm_key.as_str());
                 let is_loaded = is_live || is_saved;
                 let is_current = is_live && player_state != Some(PlayerState::Idle);
-                ui.add_space(18.0);
+                ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if is_current {
                         egui::Frame::new()
@@ -2129,12 +2336,8 @@ impl StudioApp {
                     }
                     ui.label(RichText::new(&e.name).size(28.0).strong().color(p.text_on_hero));
                 });
-                let meta_line = match &e.header {
-                    Ok(h) => format!("{}×{} · {} · {:.0} FPS · {:.1}s · {}", h.width, h.height, h.codec, h.fps, h.duration, fmt_bytes(e.size)),
-                    Err(err) => err.clone(),
-                };
                 let meta_color = if e.header.is_ok() { p.text_on_hero_muted } else { p.danger };
-                ui.label(RichText::new(meta_line).color(meta_color));
+                ui.label(RichText::new(&e.info).color(meta_color));
                 ui.add_space(6.0);
                 ui.horizontal_wrapped(|ui| {
                     if is_current {
@@ -2158,7 +2361,7 @@ impl StudioApp {
                         to_delete = Some(e.path.clone());
                     }
                 });
-                ui.add_space(12.0);
+                ui.add_space(8.0);
                 if ui.clip_rect().height() >= 480.0 {
                     egui::ScrollArea::horizontal().id_salt("strip").show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -2178,7 +2381,7 @@ impl StudioApp {
                                         let uv = cover_uv(t.resolution_vec2(), r.size());
                                         egui::Image::new(t).uv(uv).corner_radius(9.0).paint_at(ui, r);
                                     }
-                                    if worker::paths_equal(&x.path, &e.path) {
+                                    if x.norm_key == e.norm_key {
                                         ui.painter().rect_stroke(r, 9.0, Stroke::new(2.0, p.accent), egui::StrokeKind::Outside);
                                     }
                                     if resp.on_hover_text(&x.name).clicked() {
@@ -2189,15 +2392,15 @@ impl StudioApp {
                         });
                     });
                 }
-                ui.add_space(14.0);
+                ui.add_space(10.0);
             } else {
-                ui.add_space(26.0);
+                ui.add_space(18.0);
                 show_start_title(ui, &p);
                 ui.add_space(4.0);
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(tr("Thư viện trống. Bấm “+ Thêm video…” để thêm hình nền đầu tiên.")).color(p.text_on_hero_muted));
                 });
-                ui.add_space(20.0);
+                ui.add_space(14.0);
             }
 
             show_hero_label(ui, &tr("Thư viện"), 17.5, &p);
@@ -2221,8 +2424,8 @@ impl StudioApp {
                     for slot in row {
                         match slot {
                             Some(e) => {
-                                let is_live = worker::is_same_wallpaper(live_wp.as_deref(), &e.path);
-                                let is_saved = worker::is_same_wallpaper(saved_wp.as_deref(), &e.path);
+                                let is_live = live_key.as_deref() == Some(e.norm_key.as_str());
+                                let is_saved = saved_key.as_deref() == Some(e.norm_key.as_str());
                                 let is_loaded = is_live || is_saved;
                                 let is_current = is_live && player_state != Some(PlayerState::Idle);
                                 let can_apply = e.header.is_ok() && !is_current && !self.busy && !converting;
@@ -2706,17 +2909,22 @@ impl StudioApp {
         let total = ui.max_rect().width();
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // Bắt kéo/nhấn đúp trên vùng trống phía sau nút bấm (chỉ dùng cho khung tùy biến trên Linux).
-        if !NATIVE_FRAME {
-            let over_controls = ui
-                .input(|i| i.pointer.hover_pos())
-                .is_some_and(|pos| self.title_controls_rect.expand(2.0).contains(pos));
-            if !over_controls {
-                let drag_area = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2((total - 156.0).max(0.0), 42.0));
-                let drag = ui.interact(drag_area, egui::Id::unique("title_drag"), egui::Sense::click_and_drag());
-                if drag.double_clicked() {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                } else if drag.drag_started() {
+        // Bắt kéo/nhấn đúp trên vùng trống phía sau nút bấm (cửa sổ không viền trên Windows & Linux).
+        let over_controls = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|pos| self.title_controls_rect.expand(2.0).contains(pos));
+        if !over_controls {
+            let drag_area = egui::Rect::from_min_max(
+                ui.max_rect().min,
+                egui::pos2((ui.max_rect().right() - 156.0).max(ui.max_rect().left()), ui.max_rect().bottom()),
+            );
+            let drag = ui.interact(drag_area, egui::Id::unique("title_drag"), egui::Sense::click_and_drag());
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started() {
+                if maximized {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+                } else {
                     ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
                 }
             }
@@ -2758,41 +2966,33 @@ impl StudioApp {
                 new_tabs_w = self.ui_tabs(ui);
             }
 
-            // Góc phải: trên Linux ghim Đóng / Phóng to / Thu nhỏ trước; trên Windows dùng cụm nút gốc của hệ điều hành.
+            // Góc phải: cụm nút điều khiển cửa sổ (— □ ×) | nút Sáng/Tối, +, tài khoản.
             let mut right_min_x = ui.max_rect().right();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
-                if !NATIVE_FRAME {
-                    let r_close = title_icon_button(ui, &p, WindowIcon::Close, &tr("Đóng"), true);
-                    if r_close.clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
-                    let max_icon = if maximized { WindowIcon::Restore } else { WindowIcon::Maximize };
-                    let max_tip = if maximized { tr("Khôi phục") } else { tr("Phóng to") };
-                    let r_max = title_icon_button(ui, &p, max_icon, &max_tip, false);
-                    if r_max.clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-                    }
-                    let r_min = title_icon_button(ui, &p, WindowIcon::Minimize, &tr("Thu nhỏ"), false);
-                    if r_min.clicked() {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                    }
-                    let theme_icon = if p.is_dark { WindowIcon::Sun } else { WindowIcon::Moon };
-                    let r_theme = title_icon_button(ui, &p, theme_icon, &tr("Chuyển nhanh chế độ Sáng / Tối"), false);
-                    if r_theme.clicked() {
-                        self.toggle_dark_light(&ctx);
-                    }
-                    self.title_controls_rect = r_close.rect.union(r_max.rect).union(r_min.rect).union(r_theme.rect);
-                    right_min_x = self.title_controls_rect.left();
-                } else {
-                    let theme_icon = if p.is_dark { WindowIcon::Sun } else { WindowIcon::Moon };
-                    let r_theme = title_icon_button(ui, &p, theme_icon, &tr("Chuyển nhanh chế độ Sáng / Tối"), false);
-                    if r_theme.clicked() {
-                        self.toggle_dark_light(&ctx);
-                    }
-                    self.title_controls_rect = r_theme.rect;
-                    right_min_x = r_theme.rect.left();
+                let r_close = title_icon_button(ui, &p, WindowIcon::Close, &tr("Đóng"), true);
+                if r_close.clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
+                let max_icon = if maximized { WindowIcon::Restore } else { WindowIcon::Maximize };
+                let max_tip = if maximized { tr("Khôi phục") } else { tr("Phóng to") };
+                let r_max = title_icon_button(ui, &p, max_icon, &max_tip, false);
+                if r_max.clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                }
+                let r_min = title_icon_button(ui, &p, WindowIcon::Minimize, &tr("Thu nhỏ"), false);
+                if r_min.clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                let (div_r, _) = ui.allocate_exact_size(egui::vec2(9.0, 20.0), egui::Sense::hover());
+                ui.painter().vline(div_r.center().x, div_r.y_range().shrink(2.0), Stroke::new(1.0, p.border));
+                let theme_icon = if p.is_dark { WindowIcon::Sun } else { WindowIcon::Moon };
+                let r_theme = title_icon_button(ui, &p, theme_icon, &tr("Chuyển nhanh chế độ Sáng / Tối"), false);
+                if r_theme.clicked() {
+                    self.toggle_dark_light(&ctx);
+                }
+                self.title_controls_rect = r_close.rect.union(r_max.rect).union(r_min.rect).union(r_theme.rect);
+                right_min_x = self.title_controls_rect.left();
 
                 ui.add_space(4.0);
                 let can_add = self.job.is_none() && !self.picking && !self.busy;
@@ -2807,11 +3007,9 @@ impl StudioApp {
                 }
 
                 // Đo đúng phần tử tài khoản bằng min_rect cục bộ (không lấy toàn bộ khoảng trống còn lại!).
-                let before_x = ui.cursor().right();
                 let acct_resp = ui.scope(|ui| {
                     self.ui_account(ui);
                 });
-                let _ = before_x;
                 right_min_x = right_min_x.min(acct_resp.response.rect.left());
             });
             new_right_w = (ui.max_rect().right() - right_min_x).max(160.0);
@@ -2841,21 +3039,26 @@ impl eframe::App for StudioApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if !self.win_frame_installed {
+            self.win_frame_installed = crate::sys::install_borderless_frame();
+        }
         self.drain_messages(&ctx);
         self.sync_theme(&ctx);
         self.paint_backdrop(ui);
-        if !NATIVE_FRAME {
-            resize_edges(ui, self.title_controls_rect);
-        }
+        resize_edges(ui, self.title_controls_rect);
 
         let p = self.palette;
         let header_frame = egui::Frame::new()
             .fill(p.header_bg)
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .stroke(Stroke::new(1.0, p.border));
-        egui::Panel::top("tabs").frame(header_frame).show_separator_line(false).show(ui, |ui| {
+            .inner_margin(egui::Margin::symmetric(14, 8));
+        let header_resp = egui::Panel::top("tabs").frame(header_frame).show_separator_line(false).show(ui, |ui| {
             self.ui_title_bar(ui);
         });
+        ui.painter().hline(
+            header_resp.response.rect.x_range(),
+            header_resp.response.rect.bottom() - 0.5,
+            Stroke::new(1.0, p.border),
+        );
 
         let player_note: Option<String> = match &self.status {
             Some(Ok(s)) if !crate::sys::is_own_player(&s.exe) => Some(if s.exe.is_empty() {
@@ -2869,9 +3072,8 @@ impl eframe::App for StudioApp {
 
         let footer_frame = egui::Frame::new()
             .fill(p.footer_bg)
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .stroke(Stroke::new(1.0, p.border));
-        egui::Panel::bottom("status").frame(footer_frame).show_separator_line(false).show(ui, |ui| {
+            .inner_margin(egui::Margin::symmetric(14, 8));
+        let footer_resp = egui::Panel::bottom("status").frame(footer_frame).show_separator_line(false).show(ui, |ui| {
             let (text, color) = self.status_text();
             if let Some(note) = &player_note {
                 ui.horizontal_wrapped(|ui| {
@@ -2901,6 +3103,11 @@ impl eframe::App for StudioApp {
                 }
             });
         });
+        ui.painter().hline(
+            footer_resp.response.rect.x_range(),
+            footer_resp.response.rect.top() + 0.5,
+            Stroke::new(1.0, p.border),
+        );
 
         if let Some(code) = self.login_code.clone() {
             let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -2936,6 +3143,19 @@ impl eframe::App for StudioApp {
         });
 
         self.ui_confirm_delete_all(&ctx);
+
+        if !ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            let fg = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("window_border"),
+            ));
+            fg.rect_stroke(
+                ctx.content_rect(),
+                0.0,
+                Stroke::new(1.0, p.border),
+                egui::StrokeKind::Inside,
+            );
+        }
 
         if do_restart_player {
             self.restart_player(&ctx);
@@ -2976,6 +3196,17 @@ impl eframe::App for StudioApp {
 mod tests {
     use super::*;
 
+    fn mk_sample(name: &str, id: &str, author: &str) -> Sample {
+        Sample {
+            name: name.into(),
+            url: format!("https://github.com/HordSky/sky-wallpaper/releases/download/samples/{id}.mp4"),
+            sha256: "0".repeat(64),
+            license: "CC0".into(),
+            author: author.into(),
+            thumb: String::new(),
+        }
+    }
+
     #[test]
     fn cover_uv_handles_invalid_dimensions() {
         let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -2991,5 +3222,50 @@ mod tests {
         assert!(uv.top() >= 0.0 && uv.bottom() <= 1.0);
         assert!((uv.width() - 0.5).abs() < 0.01);
         assert!((uv.height() - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn tokenize_query_splits_and_lowercases() {
+        assert!(tokenize_query("").is_empty());
+        assert!(tokenize_query("   \t\n ").is_empty());
+        assert_eq!(tokenize_query("  Mây   Trời  @Elaina  "), vec!["mây", "trời", "@elaina"]);
+    }
+
+    #[test]
+    fn sample_matches_name_author_and_display_name() {
+        let s = mk_sample("Starry Night Sky", "starry-1", "Elaina2026");
+        assert!(sample_matches(&s, "Hoàng Anh", &[]));
+        assert!(sample_matches(&s, "Hoàng Anh", &tokenize_query("starry sky")));
+        assert!(sample_matches(&s, "Hoàng Anh", &tokenize_query("@elaina2026")));
+        assert!(sample_matches(&s, "Hoàng Anh", &tokenize_query("hoàng night")));
+        assert!(!sample_matches(&s, "Hoàng Anh", &tokenize_query("starry ocean")));
+        assert!(!sample_matches(&s, "Hoàng Anh", &tokenize_query("@someoneelse")));
+    }
+
+    #[test]
+    fn sort_sample_refs_orders_all_modes() {
+        let a = mk_sample("Zeta", "a", "u1");
+        let b = mk_sample("Alpha", "b", "u2");
+        let c = mk_sample("Middle", "c", "u3");
+        let mut stats = online::Stats::default();
+        stats.likes.insert("a".into(), 50);
+        stats.downloads.insert("a".into(), 10); // total 60
+        stats.likes.insert("b".into(), 5);
+        stats.downloads.insert("b".into(), 100); // total 105
+        stats.likes.insert("c".into(), 20);
+        stats.downloads.insert("c".into(), 60); // total 80
+
+        let mut v = vec![&a, &b, &c];
+        sort_sample_refs(&mut v, &stats, SampleSort::Popular);
+        assert_eq!(v.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Middle", "Zeta"]);
+
+        sort_sample_refs(&mut v, &stats, SampleSort::Downloads);
+        assert_eq!(v.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Middle", "Zeta"]);
+
+        sort_sample_refs(&mut v, &stats, SampleSort::Likes);
+        assert_eq!(v.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Zeta", "Middle", "Alpha"]);
+
+        sort_sample_refs(&mut v, &stats, SampleSort::Name);
+        assert_eq!(v.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), vec!["Alpha", "Middle", "Zeta"]);
     }
 }

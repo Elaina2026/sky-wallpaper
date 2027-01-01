@@ -1,23 +1,38 @@
 //! Chức năng riêng của Windows: single-instance, khởi chạy player, tự khởi động cùng Windows.
 
 use rwp_common::i18n::{tr, trf};
+use std::cell::Cell;
 use std::os::windows::ffi::OsStrExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Storage::StorageFile;
 use windows::System::UserProfile::LockScreen;
-use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND};
+use windows::Win32::Foundation::{
+    GetLastError, BOOL, ERROR_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+use windows::Win32::Graphics::Gdi::{
+    GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER,
     KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
 };
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentThreadId};
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetWindowThreadProcessId, MessageBoxW, SetForegroundWindow, ShowWindow, MB_ICONERROR, MB_OK,
-    SW_RESTORE, SW_SHOWNORMAL,
+    CallWindowProcW, DefWindowProcW, EnumThreadWindows, FindWindowW, GetCursorPos, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsZoomed, MessageBoxW, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_WNDPROC, GWL_EXSTYLE, GWL_STYLE, MB_ICONERROR, MB_OK,
+    MINMAXINFO, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
+    SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WM_CANCELMODE, WM_CAPTURECHANGED, WM_GETMINMAXINFO,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCDESTROY, WM_STYLECHANGING, WNDPROC, WS_BORDER,
+    WS_CAPTION, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME,
 };
 
 pub const WINDOW_TITLE: &str = "Sky Wallpaper";
@@ -25,8 +40,246 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_VALUE: PCWSTR = w!("RustWallpaperPlayer");
 
+const STRIP_STYLE: u32 = WS_CAPTION.0 | WS_THICKFRAME.0 | WS_BORDER.0 | WS_DLGFRAME.0;
+const KEEP_STYLE: u32 =
+    WS_POPUP.0 | WS_MINIMIZEBOX.0 | WS_MAXIMIZEBOX.0 | WS_SYSMENU.0 | WS_CLIPSIBLINGS.0 | WS_CLIPCHILDREN.0;
+const STRIP_EX_STYLE: u32 =
+    WS_EX_WINDOWEDGE.0 | WS_EX_DLGMODALFRAME.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0;
+
+static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
+static PREV_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+
+#[derive(Clone, Copy)]
+struct ResizeDrag {
+    edges: u8, // bit 0=W(1), bit 1=E(2), bit 2=N(4), bit 3=S(8)
+    start_cursor: POINT,
+    start_rect: RECT,
+    min_w: i32,
+    min_h: i32,
+}
+
+thread_local! {
+    static ACTIVE_RESIZE: Cell<Option<ResizeDrag>> = const { Cell::new(None) };
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
+}
+
+unsafe extern "system" fn enum_own_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let mut buf = [0u16; 64];
+    let n = GetWindowTextW(hwnd, &mut buf).max(0) as usize;
+    if n > 0 && WINDOW_TITLE.encode_utf16().eq(buf[..n].iter().copied()) {
+        *(lparam.0 as *mut HWND) = hwnd;
+        return BOOL(0);
+    }
+    BOOL(1)
+}
+
+fn find_own_hwnd() -> Option<HWND> {
+    let cached = MAIN_HWND.load(Ordering::Acquire);
+    if cached != 0 {
+        return Some(HWND(cached as *mut std::ffi::c_void));
+    }
+    let mut found = HWND::default();
+    unsafe {
+        let _ = EnumThreadWindows(
+            GetCurrentThreadId(),
+            Some(enum_own_window),
+            LPARAM(&mut found as *mut HWND as isize),
+        );
+    }
+    if found.0.is_null() {
+        return None;
+    }
+    MAIN_HWND.store(found.0 as isize, Ordering::Release);
+    Some(found)
+}
+
+unsafe fn call_prev(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let prev = PREV_WNDPROC.load(Ordering::Acquire);
+    if prev != 0 {
+        let proc_fn: WNDPROC = Some(std::mem::transmute::<
+            usize,
+            unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
+        >(prev as usize));
+        CallWindowProcW(proc_fn, hwnd, msg, wparam, lparam)
+    } else {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+unsafe extern "system" fn borderless_wndproc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_STYLECHANGING => {
+            if lparam.0 != 0 {
+                let ss = lparam.0 as *mut STYLESTRUCT;
+                let idx = wparam.0 as i32;
+                if idx == GWL_STYLE.0 {
+                    (*ss).styleNew = ((*ss).styleNew & !STRIP_STYLE) | KEEP_STYLE;
+                } else if idx == GWL_EXSTYLE.0 {
+                    (*ss).styleNew &= !STRIP_EX_STYLE;
+                }
+            }
+            call_prev(hwnd, msg, wparam, lparam)
+        }
+        // Giữ vùng client == toàn bộ cửa sổ (không chừa viền 1px kiểu shadow hack của winit).
+        WM_NCCALCSIZE => LRESULT(0),
+        // Cửa sổ WS_POPUP mặc định phóng to phủ cả taskbar; kẹp theo rcWork của màn hình hiện tại.
+        WM_GETMINMAXINFO => {
+            let res = call_prev(hwnd, msg, wparam, lparam);
+            if lparam.0 != 0 {
+                let mmi = lparam.0 as *mut MINMAXINFO;
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO {
+                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                    ..Default::default()
+                };
+                if GetMonitorInfoW(mon, &mut mi).as_bool() {
+                    (*mmi).ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+                    (*mmi).ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+                    (*mmi).ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+                    (*mmi).ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+                }
+            }
+            res
+        }
+        WM_MOUSEMOVE => {
+            if let Some(st) = ACTIVE_RESIZE.with(Cell::get) {
+                let mut cur = POINT::default();
+                if GetCursorPos(&mut cur).is_ok() {
+                    let dx = cur.x - st.start_cursor.x;
+                    let dy = cur.y - st.start_cursor.y;
+                    let (mut l, mut t, mut r, mut b) = (
+                        st.start_rect.left,
+                        st.start_rect.top,
+                        st.start_rect.right,
+                        st.start_rect.bottom,
+                    );
+                    if st.edges & 1 != 0 {
+                        l = (st.start_rect.left + dx).min(r - st.min_w);
+                    }
+                    if st.edges & 2 != 0 {
+                        r = (st.start_rect.right + dx).max(l + st.min_w);
+                    }
+                    if st.edges & 4 != 0 {
+                        t = (st.start_rect.top + dy).min(b - st.min_h);
+                    }
+                    if st.edges & 8 != 0 {
+                        b = (st.start_rect.bottom + dy).max(t + st.min_h);
+                    }
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        l,
+                        t,
+                        r - l,
+                        b - t,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    );
+                }
+                return LRESULT(0);
+            }
+            call_prev(hwnd, msg, wparam, lparam)
+        }
+        WM_LBUTTONUP => {
+            if ACTIVE_RESIZE.with(|c| c.take()).is_some() {
+                let _ = ReleaseCapture();
+            }
+            // Luôn chuyển tiếp WM_LBUTTONUP để winit/egui nhả trạng thái giữ chuột.
+            call_prev(hwnd, msg, wparam, lparam)
+        }
+        WM_CAPTURECHANGED | WM_CANCELMODE => {
+            ACTIVE_RESIZE.with(|c| c.set(None));
+            call_prev(hwnd, msg, wparam, lparam)
+        }
+        WM_NCDESTROY => {
+            ACTIVE_RESIZE.with(|c| c.set(None));
+            MAIN_HWND.store(0, Ordering::Release);
+            call_prev(hwnd, msg, wparam, lparam)
+        }
+        _ => call_prev(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Gỡ hoàn toàn WS_CAPTION / WS_THICKFRAME / WS_BORDER để Win32 và OpenGL WGL ICD
+/// đồng nhất gốc tọa độ (0,0), triệt tiêu lỗi lệch 23px trên Win10 + Intel HD.
+pub fn install_borderless_frame() -> bool {
+    if MAIN_HWND.load(Ordering::Acquire) != 0 && PREV_WNDPROC.load(Ordering::Acquire) != 0 {
+        return true;
+    }
+    let Some(hwnd) = find_own_hwnd() else {
+        return false;
+    };
+    unsafe {
+        if PREV_WNDPROC.load(Ordering::Acquire) == 0 {
+            let prev = SetWindowLongPtrW(
+                hwnd,
+                GWLP_WNDPROC,
+                borderless_wndproc as *const () as usize as isize,
+            );
+            if prev != 0 {
+                PREV_WNDPROC.store(prev, Ordering::Release);
+            }
+        }
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        let next_style = (style & !STRIP_STYLE) | KEEP_STYLE;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, next_style as isize);
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (ex & !STRIP_EX_STYLE) as isize);
+        // Chỉ gọi SWP_FRAMECHANGED đúng MỘT lần lúc khởi động (gọi mỗi frame sẽ gây giật khi kéo).
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        // Win11 bo góc gốc (2 = DWMWCP_ROUND); Win10 tự bỏ qua.
+        let corner: u32 = 2;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWINDOWATTRIBUTE(33),
+            &corner as *const u32 as *const std::ffi::c_void,
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+    true
+}
+
+/// Bắt đầu kéo đổi kích thước cửa sổ không viền bằng SetCapture (vì đã gỡ WS_THICKFRAME).
+pub fn begin_resize(edges: u8, min_w_px: i32, min_h_px: i32) -> bool {
+    let Some(hwnd) = find_own_hwnd() else {
+        return false;
+    };
+    unsafe {
+        if edges == 0 || IsZoomed(hwnd).as_bool() {
+            return true;
+        }
+        let mut start_cursor = POINT::default();
+        let mut start_rect = RECT::default();
+        if GetCursorPos(&mut start_cursor).is_err() || GetWindowRect(hwnd, &mut start_rect).is_err() {
+            return false;
+        }
+        ACTIVE_RESIZE.with(|c| {
+            c.set(Some(ResizeDrag {
+                edges,
+                start_cursor,
+                start_rect,
+                min_w: min_w_px.max(320),
+                min_h: min_h_px.max(240),
+            }));
+        });
+        let _ = SetCapture(hwnd);
+    }
+    true
 }
 
 /// Trả về `false` nếu đã có Studio khác đang chạy (và đưa nó lên trước).
@@ -45,19 +298,24 @@ pub fn acquire_single_instance() -> bool {
     true
 }
 
-/// Đồng bộ màu Dark / Light cho thanh tiêu đề gốc của Windows (Win10 1809+ / Win11).
+/// Đồng bộ màu Dark / Light cho DWM (menu hệ thống / viền Win11) của cửa sổ Studio.
 /// Trả về `true` nếu tìm thấy đúng cửa sổ của tiến trình hiện tại và đã áp dụng.
 pub fn apply_window_theme(is_dark: bool, header_bg: [u8; 3], text_color: [u8; 3]) -> bool {
-    let title = wide(WINDOW_TITLE);
     unsafe {
-        let Ok(hwnd) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) else {
-            return false;
+        let hwnd = if let Some(h) = find_own_hwnd() {
+            h
+        } else {
+            let title = wide(WINDOW_TITLE);
+            let Ok(h) = FindWindowW(PCWSTR::null(), PCWSTR(title.as_ptr())) else {
+                return false;
+            };
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != std::process::id() {
+                return false;
+            }
+            h
         };
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid != std::process::id() {
-            return false;
-        }
         let dark: i32 = i32::from(is_dark);
         let dark_ptr = &dark as *const i32 as *const std::ffi::c_void;
         let dark_len = std::mem::size_of::<i32>() as u32;

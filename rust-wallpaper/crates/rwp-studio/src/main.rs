@@ -23,7 +23,7 @@ fn main() {
             .with_minimize_button(true)
             .with_maximize_button(true)
             .with_close_button(true)
-            .with_decorations(cfg!(windows))
+            .with_decorations(false)
             .with_transparent(false),
         ..Default::default()
     };
