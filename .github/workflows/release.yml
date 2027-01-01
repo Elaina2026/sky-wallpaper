@@ -2,12 +2,17 @@ name: Build Windows Installer
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional tag (e.g. v1.2.9) to upload the installer to
+        required: false
+        type: string
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -65,3 +70,25 @@ jobs:
             rust-wallpaper/target/release/rwp-switcher.exe
             rust-wallpaper/SkyWallpaper-*-setup.exe
           if-no-files-found: error
+
+      - name: Upload installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        working-directory: ${{ github.workspace }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+        run: |
+          $ver = (Select-String -Path "rust-wallpaper/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          $exe = "rust-wallpaper/SkyWallpaper-$ver-setup.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $env:TAG --title "Sky Wallpaper $ver" --generate-notes --verify-tag
+            if ($LASTEXITCODE -ne 0) {
+              gh release view $env:TAG *> $null
+              if ($LASTEXITCODE -ne 0) { exit 1 }
+            }
+          }
+          gh release upload $env:TAG $exe --clobber
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

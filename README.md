@@ -4,6 +4,7 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 
 ## Table of contents
 
+- [What's new in 1.2.9](#whats-new-in-129)
 - [What's new in 1.2.8](#whats-new-in-128)
 - [What's new in 1.2.7](#whats-new-in-127)
 - [Why Sky Wallpaper](#why-sky-wallpaper)
@@ -17,6 +18,14 @@ A lightweight live wallpaper engine for Windows. Sky Wallpaper plays a video as 
 - [FAQ](#faq)
 - [Status / roadmap](#status--roadmap)
 - [License](#license)
+
+## What's new in 1.2.9
+
+- **Opaque theme & clean hero fade:** disabled Windows acrylic translucency (`.with_transparent(false)` and removed `window_vibrancy::apply_acrylic`) and switched Dark/Light `surface`, `surface_hover`, and `header_bg` to solid opaque colors; removed the opaque `bottom_fade` slab so the hero image and left scrim fade cleanly to transparent with no gray wash or dark horizontal band.
+- **Empty-library layout fixed:** moved `Start your journey` out of the fixed hero backdrop into normal vertical layout above the empty-library hint (no text collision), added a subtle shadowed hero heading for `Library` across Dark and Light modes, and tightened empty-state spacing so `960×680` fits cleanly without an unnecessary scrollbar.
+- **Clearer interactive controls:** styled conversion FPS presets (`15`, `30`, `60`, `120`, `240`) as distinct pill buttons, disabled `Delete all data` when the library is empty (`0 KB`), strengthened the `+ Add video...` card border/text, widened the `title_drag` exclusion zone for top-right window buttons, and added a hover tooltip when `SKY_GH_CLIENT_ID` is missing in a build.
+- **Automated release uploads:** GitHub Actions (`release.yml` and `linux.yml`) now upload `SkyWallpaper-*-setup.exe`, `SkyWallpaper-*-x86_64.AppImage`, and `sky-wallpaper-open-source-*.zip` directly to GitHub Releases on `v*` tag pushes or manual `release_tag` dispatch.
+- **Version metadata:** updated workspace version, installer scripts, and `FileVersion` / `ProductVersion` for `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` to 1.2.9.
 
 ## What's new in 1.2.8
 
@@ -122,14 +131,14 @@ Notes on that table:
 - A GPU with hardware video decode support (practically any GPU from the last decade qualifies; this is the same decoder Windows itself uses to play video).
 - No specific RAM/CPU minimums beyond what's needed to run Windows itself — the app's own footprint is a few megabytes.
 
-### Linux (`SkyWallpaper-1.2.8-x86_64.AppImage`)
+### Linux (`SkyWallpaper-1.2.9-x86_64.AppImage`)
 - `ffmpeg` (only used during one-time conversion, 0 MB background RAM), `libva` / VA-API GPU drivers, and either a Wayland compositor supporting `zwlr_layer_shell_v1` + `zwp_linux_dmabuf_v1` v3+ (with optional `wp_viewporter` for cover-crop scaling and multi-monitor sync) or an X11 session with VA-API (`vaPutSurface` fallback).
-- Download `SkyWallpaper-1.2.8-x86_64.AppImage` from the `v1.2.8` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.8-x86_64.AppImage && ./SkyWallpaper-1.2.8-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
+- Download `SkyWallpaper-1.2.9-x86_64.AppImage` from the `v1.2.9` [Releases](../../releases) page, run `chmod +x SkyWallpaper-1.2.9-x86_64.AppImage && ./SkyWallpaper-1.2.9-x86_64.AppImage` (built on Ubuntu 22.04 / glibc 2.35, CI-verified; bundles the XKB libraries needed for X11 startup; live GPU feedback welcome).
 - Run [`linux/install.sh`](linux/install.sh) (`--codecs`) to auto-detect your distro (`apt`, `pacman`, `dnf` with confirmation for RPM Fusion, or `zypper`) and verify H.264 / H.265 hardware decode profiles via `vainfo`. See [`linux/README.md`](linux/README.md).
 
 ## Installation
 
-1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.8-setup.exe`.
+1. Go to the [Releases](../../releases) page and download `SkyWallpaper-1.2.9-setup.exe`.
 2. Run the installer. It does **not** require administrator rights and installs under your own user profile.
 3. Launch **Sky Wallpaper** from the Start menu (or let the installer's finish screen launch it for you).
 4. Go to **Library → Add video...**, pick a video file from your PC.
@@ -180,7 +189,7 @@ The fallback has not yet been confirmed on the affected hardware. `%LOCALAPPDATA
 
 ## Building from source
 
-The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.8.zip` on the [Releases](../../releases) page) and directly in this repository.
+The source code is available both as a release asset (`sky-wallpaper-open-source-1.2.9.zip` on the [Releases](../../releases) page) and directly in this repository.
 
 Requirements:
 - [Rust](https://www.rust-lang.org/) (stable toolchain, 2021 edition), installed via `rustup`.
@@ -197,7 +206,7 @@ This produces `rwp-studio.exe`, `rwp-player.exe`, and `rwp-switcher.exe` under `
 ```powershell
 $bin  = (Resolve-Path "target\release").Path
 $icon = (Resolve-Path "crates\rwp-studio\sky.ico").Path
-$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.8-setup.exe"
+$out  = Join-Path (Get-Location) "SkyWallpaper-1.2.9-setup.exe"
 & "C:\Program Files (x86)\NSIS\makensis.exe" "-DBIN=$bin" "-DICON=$icon" "-DOUT=$out" installer\sky-wallpaper.nsi
 ```
 
@@ -219,6 +228,8 @@ See [How the low memory usage works](#how-the-low-memory-usage-works) above — 
 Yes, MIT licensed — see [Building from source](#building-from-source).
 
 ## Status / roadmap
+
+**Shipped in 1.2.9:** opaque Dark/Light window backdrop (removed Windows acrylic wash and stark hero bottom band), non-overlapping empty-state `Start your journey` layout, readable Light/Dark `Library` heading, pill FPS selector buttons, empty-library guard on `Delete all data`, brighter `+ Add video...` card, `SKY_GH_CLIENT_ID` tooltip, tighter `title_drag` guard, automated release asset uploads in CI, and version bump to 1.2.9.
 
 **Shipped in 1.2.8:** fixed Studio window controls (vector icons, pinned layout, resize hit-test), fixed Remove/Delete card layout and worker path handling, added Dark/Light/System theme system with 15-language strings, async thumbnail/hero/avatar decoding, streaming Linux downloads, Linux Vietnamese font fallback, and version bump to 1.2.8.
 

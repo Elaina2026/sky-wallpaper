@@ -24,7 +24,7 @@ fn main() {
             .with_maximize_button(true)
             .with_close_button(true)
             .with_decorations(false)
-            .with_transparent(cfg!(windows)),
+            .with_transparent(false),
         ..Default::default()
     };
     if let Err(e) = eframe::run_native(

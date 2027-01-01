@@ -128,17 +128,17 @@ pub fn build_palette(mode_is_dark: bool, bg_color: [u8; 3], text_color: [u8; 3],
         let surface = if custom_bg {
             shift(eff_bg, 14)
         } else {
-            Color32::from_rgba_unmultiplied(24, 28, 39, 232)
+            Color32::from_rgb(24, 28, 39)
         };
         let surface_hover = if custom_bg {
             shift(eff_bg, 24)
         } else {
-            Color32::from_rgba_unmultiplied(33, 39, 54, 242)
+            Color32::from_rgb(33, 39, 54)
         };
         let header_bg = if custom_bg {
-            Color32::from_rgba_unmultiplied(shift(eff_bg, 4).r(), shift(eff_bg, 4).g(), shift(eff_bg, 4).b(), 238)
+            shift(eff_bg, 4)
         } else {
-            Color32::from_rgba_unmultiplied(13, 16, 24, 232)
+            Color32::from_rgb(13, 16, 24)
         };
         let footer_bg = if custom_bg {
             shift(eff_bg, -3)
@@ -190,9 +190,9 @@ pub fn build_palette(mode_is_dark: bool, bg_color: [u8; 3], text_color: [u8; 3],
         let surface = if custom_bg { shift(eff_bg, 10) } else { Color32::from_rgb(255, 255, 255) };
         let surface_hover = if custom_bg { shift(eff_bg, -6) } else { Color32::from_rgb(245, 247, 251) };
         let header_bg = if custom_bg {
-            Color32::from_rgba_unmultiplied(eff_bg[0], eff_bg[1], eff_bg[2], 242)
+            Color32::from_rgb(eff_bg[0], eff_bg[1], eff_bg[2])
         } else {
-            Color32::from_rgba_unmultiplied(248, 250, 253, 242)
+            Color32::from_rgb(248, 250, 253)
         };
         let footer_bg = if custom_bg { shift(eff_bg, -8) } else { Color32::from_rgb(235, 239, 246) };
         ThemePalette {

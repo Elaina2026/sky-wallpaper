@@ -347,29 +347,37 @@ fn start_title() -> &'static str {
     ][i18n::get() as usize]
 }
 
-fn paint_start_title(ui: &egui::Ui, hero: egui::Rect, p: &ThemePalette) {
-    let area = egui::Rect::from_min_max(
-        egui::pos2(hero.left() + hero.width() * 0.12, hero.top() + 36.0),
-        egui::pos2(hero.right() - 28.0, hero.bottom() - 36.0),
-    );
-    let mut size = (hero.width() * 0.068).clamp(42.0, 120.0);
+fn show_start_title(ui: &mut egui::Ui, p: &ThemePalette) {
+    let avail_w = (ui.available_width() - 32.0).max(200.0);
+    let mut size = (avail_w * 0.072).clamp(38.0, 68.0);
     if matches!(i18n::get(), Lang::Zh | Lang::Hi | Lang::Ar | Lang::Ja | Lang::Ko) {
-        size *= 0.65;
+        size *= 0.68;
     }
     let layout = |size: f32| {
         let font = egui::FontId::new(size, egui::FontFamily::Name("script".into()));
-        let mut job = egui::text::LayoutJob::simple(start_title().to_owned(), font, p.text_on_hero, area.width());
+        let mut job = egui::text::LayoutJob::simple(start_title().to_owned(), font, p.text_on_hero, avail_w);
         job.halign = egui::Align::Center;
         ui.painter().layout_job(job)
     };
     let mut galley = layout(size);
-    while size > 28.0 && (galley.rect.height() > area.height() || galley.rect.width() > area.width()) {
+    while size > 28.0 && galley.rect.height() > 110.0 {
         size *= 0.9;
         galley = layout(size);
     }
-    let pos = egui::pos2(area.center().x, area.center().y - galley.rect.height() / 2.0);
-    ui.painter().galley_with_override_text_color(pos + egui::vec2(0.0, 3.0), galley.clone(), Color32::from_black_alpha(190));
+    let h = galley.rect.height() + 8.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::hover());
+    let pos = egui::pos2(rect.center().x, rect.top() + 4.0);
+    ui.painter().galley_with_override_text_color(pos + egui::vec2(0.0, 2.0), galley.clone(), Color32::from_black_alpha(190));
     ui.painter().galley(pos, galley, p.text_on_hero);
+}
+
+/// Nhãn nổi trên vùng ảnh nền hero (có bóng nhẹ để rõ trên cả Dark lẫn Light mode).
+fn show_hero_label(ui: &mut egui::Ui, text: &str, size: f32, p: &ThemePalette) {
+    let font = egui::FontId::proportional(size);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, p.text_on_hero);
+    let (rect, _) = ui.allocate_exact_size(galley.size() + egui::vec2(2.0, 2.0), egui::Sense::hover());
+    ui.painter().galley_with_override_text_color(rect.min + egui::vec2(0.0, 1.0), galley.clone(), Color32::from_black_alpha(165));
+    ui.painter().galley(rect.min, galley, p.text_on_hero);
 }
 
 // Theo thứ tự ngôn ngữ của `i18n::ALL`.
@@ -571,13 +579,7 @@ impl StudioApp {
         setup_fonts(&cc.egui_ctx, lang);
 
         let is_dark = theme::resolve_is_dark(settings.theme_mode, cc.egui_ctx.system_theme());
-        #[cfg(windows)]
-        {
-            let tint = if is_dark { (14, 16, 24, 140) } else { (242, 244, 248, 190) };
-            let _ = window_vibrancy::apply_acrylic(cc, Some(tint));
-        }
-
-        let palette = theme::build_palette(is_dark, settings.bg_color, settings.text_color, cfg!(windows));
+        let palette = theme::build_palette(is_dark, settings.bg_color, settings.text_color, false);
         theme::apply_visuals(&cc.egui_ctx, &palette);
 
         let (tx, rx) = channel();
@@ -685,7 +687,7 @@ impl StudioApp {
 
     fn sync_theme(&mut self, ctx: &egui::Context) {
         let is_dark = theme::resolve_is_dark(self.settings.theme_mode, ctx.system_theme());
-        let next = theme::build_palette(is_dark, self.settings.bg_color, self.settings.text_color, cfg!(windows));
+        let next = theme::build_palette(is_dark, self.settings.bg_color, self.settings.text_color, false);
         if self.applied_palette != Some(next) {
             self.palette = next;
             self.applied_palette = Some(next);
@@ -1408,8 +1410,15 @@ impl StudioApp {
             })
             .response
             .on_hover_text(format!("GitHub: {name}"));
-        } else if ui.add_enabled(!self.logging_in, egui::Button::new(tr("Đăng nhập GitHub"))).clicked() {
-            self.start_login(&ctx);
+        } else {
+            let missing_id = online::CLIENT_ID.is_none_or(|s| s.is_empty());
+            let mut resp = ui.add_enabled(!self.logging_in, egui::Button::new(tr("Đăng nhập GitHub")));
+            if missing_id {
+                resp = resp.on_hover_text("SKY_GH_CLIENT_ID is not set in this build");
+            }
+            if resp.clicked() {
+                self.start_login(&ctx);
+            }
         }
     }
 
@@ -1945,9 +1954,9 @@ impl StudioApp {
         let hero = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), hero_h));
         let uv = cover_uv(t.resolution_vec2(), hero.size());
         let top_tint = if p.is_dark { Color32::from_gray(200) } else { Color32::from_gray(235) };
-        let mid_tint = if p.is_dark { Color32::from_gray(165) } else { Color32::from_gray(210) };
-        let mid = hero.top() + hero.height() * 0.45;
-        let split = uv.top() + uv.height() * 0.45;
+        let mid_tint = if p.is_dark { Color32::from_gray(155) } else { Color32::from_gray(185) };
+        let mid = hero.top() + hero.height() * 0.40;
+        let split = uv.top() + uv.height() * 0.40;
         let mut img = egui::Mesh::with_texture(t.id());
         for (y, v, c) in [(hero.top(), uv.top(), top_tint), (mid, split, mid_tint), (hero.bottom(), uv.bottom(), Color32::TRANSPARENT)] {
             for (x, u) in [(hero.left(), uv.left()), (hero.right(), uv.right())] {
@@ -1960,38 +1969,20 @@ impl StudioApp {
         }
         ui.painter().add(img);
 
-        // Lớp phủ mờ ở bên trái và dưới để chữ hero luôn rõ trong cả Dark lẫn Light mode.
+        // Lớp phủ mờ bên trái để chữ hero rõ; mép dưới tan dần về trong suốt để không tạo vệt cắt ngang.
         let mut m = egui::Mesh::default();
-        let scrim_left = egui::Rect::from_min_max(hero.left_top(), egui::pos2(hero.left() + hero.width() * 0.65, hero.bottom()));
+        let scrim_left = egui::Rect::from_min_max(hero.left_top(), egui::pos2(hero.left() + hero.width() * 0.72, hero.bottom()));
         for (pos, col) in [
             (scrim_left.left_top(), p.hero_scrim),
             (scrim_left.right_top(), Color32::TRANSPARENT),
             (scrim_left.right_bottom(), Color32::TRANSPARENT),
-            (scrim_left.left_bottom(), p.hero_scrim.gamma_multiply(0.75)),
+            (scrim_left.left_bottom(), Color32::TRANSPARENT),
         ] {
             m.colored_vertex(pos, col);
         }
         m.add_triangle(0, 1, 2);
         m.add_triangle(0, 2, 3);
         ui.painter().add(m);
-
-        let mut bottom_fade = egui::Mesh::default();
-        let fade_rect = egui::Rect::from_min_max(egui::pos2(hero.left(), hero.bottom() - hero.height() * 0.36), hero.right_bottom());
-        for (pos, col) in [
-            (fade_rect.left_top(), Color32::TRANSPARENT),
-            (fade_rect.right_top(), Color32::TRANSPARENT),
-            (fade_rect.right_bottom(), p.bg_opaque),
-            (fade_rect.left_bottom(), p.bg_opaque),
-        ] {
-            bottom_fade.colored_vertex(pos, col);
-        }
-        bottom_fade.add_triangle(0, 1, 2);
-        bottom_fade.add_triangle(0, 2, 3);
-        ui.painter().add(bottom_fade);
-
-        if self.lib.is_empty() {
-            paint_start_title(ui, hero, &p);
-        }
     }
 
     fn touch_lib_thumb(&mut self, key: &str) {
@@ -2186,12 +2177,16 @@ impl StudioApp {
                 }
                 ui.add_space(14.0);
             } else {
-                ui.add_space(140.0);
-                ui.label(RichText::new(tr("Thư viện trống. Bấm “+ Thêm video…” để thêm hình nền đầu tiên.")).color(p.text_on_hero_muted));
-                ui.add_space(12.0);
+                ui.add_space(26.0);
+                show_start_title(ui, &p);
+                ui.add_space(4.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(tr("Thư viện trống. Bấm “+ Thêm video…” để thêm hình nền đầu tiên.")).color(p.text_on_hero_muted));
+                });
+                ui.add_space(20.0);
             }
 
-            ui.label(RichText::new(tr("Thư viện")).size(17.0).strong().color(p.text));
+            show_hero_label(ui, &tr("Thư viện"), 17.5, &p);
             ui.add_space(4.0);
 
             let gap = 12.0;
@@ -2201,7 +2196,7 @@ impl StudioApp {
             let inner_w = card_w - 2.0; // viền 1px mỗi bên
             let thumb_h = (inner_w * 9.0 / 16.0).floor();
             let thumb_size = egui::vec2(inner_w, thumb_h);
-            let add_card_h = thumb_h + 91.0;
+            let add_card_h = if self.lib.is_empty() { thumb_h + 62.0 } else { thumb_h + 91.0 };
 
             let mut items: Vec<Option<&LibEntry>> = self.lib.iter().map(Some).collect();
             items.push(None); // Ô "+ Thêm video..." luôn nằm cuối lưới
@@ -2332,7 +2327,7 @@ impl StudioApp {
                                 ui.painter().rect_stroke(
                                     rect,
                                     14.0,
-                                    Stroke::new(if hot { 1.5 } else { 1.0 }, if hot { p.accent } else { p.border }),
+                                    Stroke::new(if hot { 1.8 } else { 1.2 }, if hot { p.accent } else { p.accent.gamma_multiply(0.45) }),
                                     egui::StrokeKind::Inside,
                                 );
                                 ui.painter().text(
@@ -2340,7 +2335,7 @@ impl StudioApp {
                                     egui::Align2::CENTER_CENTER,
                                     tr("＋ Thêm video…").replace('＋', "+"),
                                     egui::FontId::proportional(16.0),
-                                    if hot { p.accent } else { p.text_muted },
+                                    if !can_add { p.text_muted } else if hot { p.accent } else { p.text },
                                 );
                                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && can_add {
                                     want_add = true;
@@ -2366,12 +2361,21 @@ impl StudioApp {
                     ui.separator();
                     ui.label(RichText::new(tr("FPS tối đa khi chuyển đổi")).small().color(p.text_muted));
                     for fps in [15u32, 30, 60, 120, 240] {
-                        ui.selectable_value(&mut self.convert_fps, fps, format!("{fps}"));
+                        let on = self.convert_fps == fps;
+                        let btn = egui::Button::new(RichText::new(format!("{fps}")).color(if on { p.accent_fg } else { p.text }).strong())
+                            .fill(if on { p.accent } else { p.widget_bg })
+                            .stroke(Stroke::new(1.0, if on { p.accent } else { p.border }))
+                            .corner_radius(8.0)
+                            .min_size(egui::vec2(38.0, 26.0));
+                        if ui.add(btn).clicked() {
+                            self.convert_fps = fps;
+                        }
                     }
                     ui.separator();
                     ui.label(RichText::new(fmt_bytes(self.cache_bytes)).small().color(p.text_muted));
+                    let can_delete_all = !self.lib.is_empty() && !converting && !self.busy;
                     if ui
-                        .add_enabled(!converting && !self.busy, theme::soft_danger_button(&p, &tr("Xóa hết dữ liệu")))
+                        .add_enabled(can_delete_all, theme::soft_danger_button(&p, &tr("Xóa hết dữ liệu")))
                         .on_hover_text(fmt_bytes(self.cache_bytes))
                         .clicked()
                     {
@@ -2688,13 +2692,18 @@ impl StudioApp {
         let total = ui.max_rect().width();
         let maximized = ui.input(|i| i.viewport().maximized.unwrap_or(false));
 
-        // Bắt kéo/nhấn đúp trên vùng trống phía sau nút bấm.
-        let drag_area = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(total, 42.0));
-        let drag = ui.interact(drag_area, egui::Id::unique("title_drag"), egui::Sense::click_and_drag());
-        if drag.double_clicked() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
-        } else if drag.drag_started() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        // Bắt kéo/nhấn đúp trên vùng trống phía sau nút bấm (bỏ qua cụm nút điều khiển góc phải).
+        let over_controls = ui
+            .input(|i| i.pointer.hover_pos())
+            .is_some_and(|pos| self.title_controls_rect.expand(2.0).contains(pos));
+        if !over_controls {
+            let drag_area = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2((total - 156.0).max(0.0), 42.0));
+            let drag = ui.interact(drag_area, egui::Id::unique("title_drag"), egui::Sense::click_and_drag());
+            if drag.double_clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            } else if drag.drag_started() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
         }
 
         let widths_id = egui::Id::unique("bar_widths");
@@ -2800,12 +2809,8 @@ impl StudioApp {
 
 impl eframe::App for StudioApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        if cfg!(windows) {
-            [0.0; 4]
-        } else {
-            let c = self.palette.bg_opaque;
-            [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
-        }
+        let c = self.palette.bg_opaque;
+        [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0, 1.0]
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
